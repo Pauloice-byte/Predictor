@@ -1,0 +1,37 @@
+services:
+  - type: web
+    name: predictor
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn backend.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.8
+      - key: APP_ENV
+        value: production
+      - key: APP_TIMEZONE
+        value: Africa/Luanda
+      - key: DATABASE_URL
+        sync: false
+      - key: ADMIN_API_KEY
+        sync: false
+      - key: API_FOOTBALL_KEY
+        sync: false
+      - key: API_FOOTBALL_LEAGUES
+        value: "39,140,135,78,61"
+      - key: PREFERRED_BOOKMAKER
+        value: PremierBet
+      - key: ALLOW_MANUAL_ODDS
+        value: "true"
+      - key: MIN_ACCUMULATOR_ODDS
+        value: "1.40"
+      - key: MAX_ACCUMULATOR_ODDS
+        value: "1.55"
+      - key: MIN_LEG_PROBABILITY
+        value: "0.65"
+      - key: MIN_EXPECTED_VALUE
+        value: "0.01"
+      - key: DAILY_RUN_ENABLED
+        value: "true"
