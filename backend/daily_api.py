@@ -34,6 +34,16 @@ def verify_admin(
     return True
 
 
+@router.post("/verify")
+def verify_credentials(
+    authenticated: bool = Depends(verify_admin)
+):
+    return {
+        "authenticated": True,
+        "message": "Administrator credentials accepted."
+    }
+
+
 @router.post("/run-daily")
 def run_daily(
     authenticated: bool = Depends(verify_admin)
