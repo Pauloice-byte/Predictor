@@ -528,3 +528,6 @@ def homepage():
         )
 
     return FileResponse(index)
+    from backend.daily_api import router as daily_router
+
+app.include_router(daily_router)
