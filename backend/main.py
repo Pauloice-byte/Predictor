@@ -256,7 +256,14 @@ def performance():
                 SUM(
                     CASE WHEN status = 'pending'
                     THEN 1 ELSE 0 END
-                ) AS pending
+                ) AS pending,
+                SUM(
+                    CASE WHEN status = 'won'
+                    THEN total_odds - 1
+                    WHEN status = 'lost'
+                    THEN -1
+                    ELSE 0 END
+                ) AS net_units
             FROM recommendations
             WHERE status IN ('won', 'lost', 'pending')
         """).fetchone()
@@ -265,8 +272,14 @@ def performance():
     won = totals["won"] or 0
     lost = totals["lost"] or 0
     pending = totals["pending"] or 0
-
     settled = won + lost
+
+    net_units = float(totals["net_units"] or 0)
+
+    roi = (
+        net_units / settled * 100
+        if settled else None
+    )
 
     success_rate = (
         won / settled * 100
@@ -279,14 +292,82 @@ def performance():
         "lost": lost,
         "pending": pending,
         "settled": settled,
+        "net_units": round(net_units, 4),
+        "roi": round(roi, 2) if roi is not None else None,
         "success_rate": (
             round(success_rate, 2)
             if success_rate is not None
             else None
-        )
+        ),
+        "staking_method": "One unit per accumulator"
     }
+@app.post(
+    "/api/admin/fixtures/{fixture_id}/result",
+    dependencies=[Depends(require_admin)]
+)
+def enter_fixture_result(
+    fixture_id: int,
+    data: dict
+):
+    try:
+        home_goals = int(data["home_goals"])
+        away_goals = int(data["away_goals"])
+    except (KeyError, TypeError, ValueError):
+        raise HTTPException(
+            status_code=400,
+            detail="Provide valid home_goals and away_goals."
+        )
 
+    if not 0 <= home_goals <= 30:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid home score."
+        )
 
+    if not 0 <= away_goals <= 30:
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid away score."
+        )
+
+    with get_db() as db:
+        fixture = db.execute("""
+            SELECT id, status
+            FROM fixtures
+            WHERE id = ?
+        """, (fixture_id,)).fetchone()
+
+        if not fixture:
+            raise HTTPException(
+                status_code=404,
+                detail="Fixture not found."
+            )
+
+        updated_legs = settle_fixture(
+            db,
+            fixture_id,
+            home_goals,
+            away_goals
+        )
+
+        db.execute("""
+            UPDATE fixtures
+            SET status = 'finished',
+                home_goals = ?,
+                away_goals = ?
+            WHERE id = ?
+        """, (
+            home_goals,
+            away_goals,
+            fixture_id
+        ))
+
+    return {
+        "success": True,
+        "fixture_id": fixture_id,
+        "score": f"{home_goals}-{away_goals}",
+        "settled_legs": updated_legs
+                }
 @app.post(
     "/api/admin/fixtures",
     dependencies=[Depends(require_admin)]
