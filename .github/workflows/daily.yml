@@ -1,0 +1,25 @@
+name: Predictor Daily Analysis
+
+on:
+  schedule:
+    - cron: "0 8 * * *"
+      timezone: "Africa/Luanda"
+
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  daily-analysis:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Run daily Predictor analysis
+        env:
+          PREDICTOR_URL: ${{ secrets.PREDICTOR_URL }}
+          PREDICTOR_ADMIN_KEY: ${{ secrets.PREDICTOR_ADMIN_KEY }}
+        run: python scripts/daily_run.py
