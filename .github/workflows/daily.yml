@@ -2,9 +2,8 @@ name: Predictor Daily Analysis
 
 on:
   schedule:
-    - cron: "0 8 * * *"
-      timezone: "Africa/Luanda"
-
+    # 07:00 UTC = 08:00 in Angola.
+    - cron: "0 7 * * *"
   workflow_dispatch:
 
 permissions:
@@ -15,10 +14,18 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Check out repository
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Run daily Predictor analysis
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install HTTP client
+        run: pip install httpx
+
+      - name: Run Predictor
         env:
           PREDICTOR_URL: ${{ secrets.PREDICTOR_URL }}
           PREDICTOR_ADMIN_KEY: ${{ secrets.PREDICTOR_ADMIN_KEY }}
