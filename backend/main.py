@@ -36,7 +36,7 @@ from backend.model import (
     predict_fixture,
     MODEL_VERSION
 )
-
+from backend.settlement import settle_fixture
 
 ROOT = Path(__file__).resolve().parent.parent
 
