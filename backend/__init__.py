@@ -1,1 +1,1 @@
-# Predictor backend package
+"""Predictor application package."""
