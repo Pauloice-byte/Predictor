@@ -1,5 +1,11 @@
-from datetime import date, timedelta, datetime, timezone
+from datetime import (
+    date,
+    timedelta,
+    datetime,
+    timezone,
+)
 from zoneinfo import ZoneInfo
+import re
 
 from sqlalchemy.orm import Session
 
@@ -20,6 +26,14 @@ def local_today():
     return datetime.now(
         ZoneInfo(APP_TIMEZONE)
     ).date()
+
+
+def normalise_name(value: str):
+    return re.sub(
+        r"[^a-z0-9]",
+        "",
+        (value or "").casefold()
+    )
 
 
 def status_name(code: str):
@@ -48,18 +62,17 @@ def save_fixture(db: Session, item: dict):
 
     league_id = league_data.get("id")
 
-    if API_FOOTBALL_LEAGUES and league_id not in API_FOOTBALL_LEAGUES:
+    if (
+        API_FOOTBALL_LEAGUES
+        and league_id not in API_FOOTBALL_LEAGUES
+    ):
         return False
 
     home = teams_data.get("home", {}).get("name")
     away = teams_data.get("away", {}).get("name")
-
-    if not home or not away:
-        return False
-
     kickoff = fixture_data.get("date")
 
-    if not kickoff:
+    if not home or not away or not kickoff:
         return False
 
     status_code = (
@@ -75,18 +88,14 @@ def save_fixture(db: Session, item: dict):
     if fixture is None:
         fixture = Fixture(
             external_id=external_id,
-            league_id=league_id,
-            league_name=league_data.get("name") or "Unknown",
-            season=league_data.get("season"),
-            home_team=home,
-            away_team=away,
-            kickoff=kickoff,
             source="api-football",
         )
         db.add(fixture)
 
     fixture.league_id = league_id
-    fixture.league_name = league_data.get("name") or "Unknown"
+    fixture.league_name = (
+        league_data.get("name") or "Unknown"
+    )
     fixture.season = league_data.get("season")
     fixture.home_team = home
     fixture.away_team = away
@@ -109,24 +118,26 @@ def normalise_market(bet_name: str, value: str):
     name = (bet_name or "").strip().lower()
     selection = (value or "").strip()
 
-    if name in {"match winner", "fulltime result", "1x2"}:
-        mapping = {
-            "Home": "Home",
-            "Draw": "Draw",
-            "Away": "Away",
-        }
-
-        if selection in mapping:
-            return "1X2", mapping[selection]
+    if name in {
+        "match winner",
+        "fulltime result",
+        "full time result",
+        "1x2",
+    }:
+        if selection in {"Home", "Draw", "Away"}:
+            return "1X2", selection
 
     if name == "double chance":
         mapping = {
             "Home/Draw": "1X",
             "Draw/Home": "1X",
+            "Home or Draw": "1X",
             "Draw/Away": "X2",
             "Away/Draw": "X2",
+            "Draw or Away": "X2",
             "Home/Away": "12",
             "Away/Home": "12",
+            "Home or Away": "12",
         }
 
         if selection in mapping:
@@ -159,13 +170,11 @@ def normalise_market(bet_name: str, value: str):
                 line = float(parts[1])
 
                 if line in {1.5, 2.5, 3.5}:
-                    label = (
-                        "Over" if parts[0].lower() == "over"
-                        else "Under"
+                    direction = parts[0].capitalize()
+                    return (
+                        "TOTAL_GOALS",
+                        f"{direction} {line:.1f}",
                     )
-
-                    return "TOTAL_GOALS", f"{label} {line:.1f}"
-
             except ValueError:
                 pass
 
@@ -173,13 +182,13 @@ def normalise_market(bet_name: str, value: str):
 
 
 def save_odds(db: Session, item: dict):
-    fixture_external_id = str(
+    external_id = str(
         item.get("fixture", {}).get("id", "")
     )
 
     fixture = (
         db.query(Fixture)
-        .filter(Fixture.external_id == fixture_external_id)
+        .filter(Fixture.external_id == external_id)
         .first()
     )
 
@@ -187,18 +196,19 @@ def save_odds(db: Session, item: dict):
         return 0
 
     saved = 0
+    preferred = normalise_name(PREFERRED_BOOKMAKER)
 
     for bookmaker in item.get("bookmakers", []):
         bookmaker_name = bookmaker.get("name", "")
 
-        if bookmaker_name.casefold() != PREFERRED_BOOKMAKER.casefold():
+        if normalise_name(bookmaker_name) != preferred:
             continue
 
         for bet in bookmaker.get("bets", []):
             for value in bet.get("values", []):
                 normalised = normalise_market(
                     bet.get("name", ""),
-                    value.get("value", "")
+                    value.get("value", ""),
                 )
 
                 if normalised is None:
@@ -211,7 +221,7 @@ def save_odds(db: Session, item: dict):
                 except (TypeError, ValueError):
                     continue
 
-                if price <= 1 or price > 1000:
+                if not 1 < price <= 1000:
                     continue
 
                 existing = (
@@ -238,11 +248,70 @@ def save_odds(db: Session, item: dict):
                 else:
                     existing.decimal_odds = price
                     existing.source = "api-football"
-                    existing.captured_at = datetime.now(timezone.utc)
+                    existing.captured_at = datetime.now(
+                        timezone.utc
+                    )
 
                 saved += 1
 
     return saved
+
+
+def sync_historical_seasons(db: Session, provider: APIFootball):
+    if not API_FOOTBALL_LEAGUES:
+        raise RuntimeError(
+            "No API_FOOTBALL_LEAGUES have been configured."
+        )
+
+    current_year = local_today().year
+    seasons = [current_year - 1, current_year]
+
+    processed = 0
+    errors = []
+
+    for league_id in API_FOOTBALL_LEAGUES:
+        for season in seasons:
+            existing_count = (
+                db.query(Fixture)
+                .filter(
+                    Fixture.league_id == league_id,
+                    Fixture.season == season,
+                    Fixture.status == "finished",
+                    Fixture.home_goals.isnot(None),
+                    Fixture.away_goals.isnot(None),
+                )
+                .count()
+            )
+
+            # A season with sufficient results is already cached.
+            if existing_count >= 20:
+                continue
+
+            try:
+                items = provider.fixtures_for_league_season(
+                    league_id,
+                    season,
+                )
+
+                count = 0
+
+                for item in items:
+                    if save_fixture(db, item):
+                        count += 1
+
+                db.commit()
+                processed += count
+
+            except Exception as exc:
+                db.rollback()
+                errors.append(
+                    f"League {league_id}, season {season}: {exc}"
+                )
+
+    return {
+        "fixtures_processed": processed,
+        "errors": errors,
+    }
 
 
 def sync_recent_data(db: Session):
@@ -251,16 +320,19 @@ def sync_recent_data(db: Session):
     if not provider.configured:
         raise RuntimeError(
             "API-Football is not configured. "
-            "Add API_FOOTBALL_KEY to the environment."
+            "Add API_FOOTBALL_KEY."
         )
 
     today = local_today()
+
     fixture_count = 0
     odds_count = 0
     errors = []
 
-    # Recent results and upcoming fixtures.
-    # Fourteen dates in total keeps the daily request count controlled.
+    historical = sync_historical_seasons(db, provider)
+    errors.extend(historical["errors"])
+
+    # Refresh recent results and upcoming fixtures.
     dates = [
         today + timedelta(days=offset)
         for offset in range(-6, 8)
@@ -282,8 +354,8 @@ def sync_recent_data(db: Session):
                 f"Fixtures {target_date.isoformat()}: {exc}"
             )
 
-    # Odds are requested only for upcoming dates.
-    for offset in range(1, 8):
+    # Include today's odds and the next seven days.
+    for offset in range(0, 8):
         target_date = today + timedelta(days=offset)
 
         try:
@@ -305,15 +377,22 @@ def sync_recent_data(db: Session):
         operation="daily-sync",
         status="partial" if errors else "success",
         message=" | ".join(errors) if errors else "Sync completed.",
-        records_processed=fixture_count + odds_count,
+        records_processed=(
+            historical["fixtures_processed"]
+            + fixture_count
+            + odds_count
+        ),
     )
 
     db.add(log)
     db.commit()
 
     return {
+        "status": "partial" if errors else "success",
+        "historical_fixtures_processed": (
+            historical["fixtures_processed"]
+        ),
         "fixtures_processed": fixture_count,
         "odds_processed": odds_count,
         "errors": errors,
-        "status": "partial" if errors else "success",
-  }
+            }
