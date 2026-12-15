@@ -1,55 +1,42 @@
 import os
 import sys
-import json
-import urllib.request
-import urllib.error
-
-
-API_URL = os.getenv("PREDICTOR_URL", "").rstrip("/")
-ADMIN_KEY = os.getenv("PREDICTOR_ADMIN_KEY", "")
+import httpx
 
 
 def main():
-    if not API_URL or not ADMIN_KEY:
-        print("Missing PREDICTOR_URL or PREDICTOR_ADMIN_KEY.")
-        sys.exit(1)
+    base_url = os.getenv("PREDICTOR_URL", "").rstrip("/")
+    admin_key = os.getenv("PREDICTOR_ADMIN_KEY", "")
 
-    url = API_URL + "/api/admin/run-daily"
+    if not base_url:
+        print("ERROR: PREDICTOR_URL is missing.")
+        return 1
 
-    request = urllib.request.Request(
-        url,
-        data=b"{}",
-        headers={
-            "Content-Type": "application/json",
-            "X-Admin-Key": ADMIN_KEY
-        },
-        method="POST"
-    )
+    if not admin_key:
+        print("ERROR: PREDICTOR_ADMIN_KEY is missing.")
+        return 1
+
+    url = f"{base_url}/api/admin/run-daily"
 
     try:
-        with urllib.request.urlopen(
-            request,
-            timeout=120
-        ) as response:
-            result = json.loads(
-                response.read().decode("utf-8")
-            )
+        response = httpx.post(
+            url,
+            headers={
+                "X-Admin-Key": admin_key,
+                "Content-Type": "application/json",
+            },
+            timeout=180.0,
+        )
 
-            print(json.dumps(
-                result,
-                indent=2,
-                ensure_ascii=False
-            ))
+        print("HTTP status:", response.status_code)
+        print(response.text)
 
-    except urllib.error.HTTPError as error:
-        print("API error:", error.code)
-        print(error.read().decode("utf-8"))
-        sys.exit(1)
+        response.raise_for_status()
+        return 0
 
-    except Exception as error:
-        print("Daily run failed:", str(error))
-        sys.exit(1)
+    except httpx.HTTPError as exc:
+        print("Daily run failed:", exc)
+        return 1
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
