@@ -1,5 +1,4 @@
 import math
-from collections import defaultdict
 
 from sqlalchemy.orm import Session
 
@@ -35,31 +34,18 @@ def goal_matrix(home_lambda: float, away_lambda: float):
         for i in range(MAX_GOALS + 1)
     ]
 
-    matrix = []
-
-    for home_goals in range(MAX_GOALS + 1):
-        row = []
-
-        for away_goals in range(MAX_GOALS + 1):
-            row.append(
-                home_distribution[home_goals]
-                * away_distribution[away_goals]
-            )
-
-        matrix.append(row)
-
-    return matrix
+    return [
+        [
+            home_distribution[h] * away_distribution[a]
+            for a in range(MAX_GOALS + 1)
+        ]
+        for h in range(MAX_GOALS + 1)
+    ]
 
 
 def calculate_market_probabilities(matrix):
-    home_win = 0.0
-    draw = 0.0
-    away_win = 0.0
-
-    over_15 = 0.0
-    over_25 = 0.0
-    over_35 = 0.0
-
+    home_win = draw = away_win = 0.0
+    over_15 = over_25 = over_35 = 0.0
     btts_yes = 0.0
 
     for home_goals, row in enumerate(matrix):
@@ -71,28 +57,23 @@ def calculate_market_probabilities(matrix):
             else:
                 away_win += probability
 
-            total_goals = home_goals + away_goals
+            total = home_goals + away_goals
 
-            if total_goals >= 2:
+            if total >= 2:
                 over_15 += probability
-
-            if total_goals >= 3:
+            if total >= 3:
                 over_25 += probability
-
-            if total_goals >= 4:
+            if total >= 4:
                 over_35 += probability
-
             if home_goals > 0 and away_goals > 0:
                 btts_yes += probability
 
-    total_probability = home_win + draw + away_win
+    total_1x2 = home_win + draw + away_win
 
-    # The finite goal grid leaves a tiny probability tail.
-    # Normalise the 1X2 probabilities to avoid a total below 1.
-    if total_probability > 0:
-        home_win /= total_probability
-        draw /= total_probability
-        away_win /= total_probability
+    if total_1x2:
+        home_win /= total_1x2
+        draw /= total_1x2
+        away_win /= total_1x2
 
     return {
         "1X2": {
@@ -120,24 +101,18 @@ def calculate_market_probabilities(matrix):
     }
 
 
-def _weighted_average(values, prior, prior_count=PRIOR_MATCHES):
+def weighted_average(values, prior):
     if not values:
         return prior
 
     return (
-        sum(values) + prior * prior_count
+        sum(values) + prior * PRIOR_MATCHES
     ) / (
-        len(values) + prior_count
+        len(values) + PRIOR_MATCHES
     )
 
 
-def estimate_expected_goals(
-    db: Session,
-    fixture: Fixture
-):
-    if not fixture.league_id:
-        return None
-
+def estimate_expected_goals(db: Session, fixture: Fixture):
     matches = (
         db.query(Fixture)
         .filter(
@@ -155,23 +130,18 @@ def estimate_expected_goals(
     if len(matches) < 20:
         return None
 
-    league_home_goals = [
-        m.home_goals for m in matches
-    ]
-
-    league_away_goals = [
-        m.away_goals for m in matches
-    ]
-
-    league_home_avg = sum(league_home_goals) / len(matches)
-    league_away_avg = sum(league_away_goals) / len(matches)
+    league_home_avg = (
+        sum(m.home_goals for m in matches) / len(matches)
+    )
+    league_away_avg = (
+        sum(m.away_goals for m in matches) / len(matches)
+    )
 
     if league_home_avg <= 0 or league_away_avg <= 0:
         return None
 
     home_scored = []
     home_conceded = []
-
     away_scored = []
     away_conceded = []
 
@@ -180,51 +150,33 @@ def estimate_expected_goals(
             home_scored.append(match.home_goals)
             home_conceded.append(match.away_goals)
 
-        if match.away_team == fixture.home_team:
-            home_scored.append(match.away_goals)
-            home_conceded.append(match.home_goals)
-
         if match.away_team == fixture.away_team:
             away_scored.append(match.away_goals)
             away_conceded.append(match.home_goals)
 
-        if match.home_team == fixture.away_team:
-            away_scored.append(match.home_goals)
-            away_conceded.append(match.away_goals)
-
-    home_at_home = [
-        m for m in matches
-        if m.home_team == fixture.home_team
-    ]
-
-    away_at_away = [
-        m for m in matches
-        if m.away_team == fixture.away_team
-    ]
-
-    if len(home_at_home) < MIN_TEAM_HOME_MATCHES:
+    if len(home_scored) < MIN_TEAM_HOME_MATCHES:
         return None
 
-    if len(away_at_away) < MIN_TEAM_AWAY_MATCHES:
+    if len(away_scored) < MIN_TEAM_AWAY_MATCHES:
         return None
 
     home_attack = (
-        _weighted_average(home_scored, league_home_avg)
+        weighted_average(home_scored, league_home_avg)
         / league_home_avg
     )
 
     away_defence = (
-        _weighted_average(away_conceded, league_home_avg)
+        weighted_average(away_conceded, league_home_avg)
         / league_home_avg
     )
 
     away_attack = (
-        _weighted_average(away_scored, league_away_avg)
+        weighted_average(away_scored, league_away_avg)
         / league_away_avg
     )
 
     home_defence = (
-        _weighted_average(home_conceded, league_away_avg)
+        weighted_average(home_conceded, league_away_avg)
         / league_away_avg
     )
 
@@ -236,7 +188,6 @@ def estimate_expected_goals(
         league_away_avg * away_attack * home_defence
     )
 
-    # Guard against implausible numerical extremes.
     home_lambda = max(0.15, min(home_lambda, 4.5))
     away_lambda = max(0.15, min(away_lambda, 4.5))
 
@@ -255,8 +206,9 @@ def analyse_fixture(db: Session, fixture: Fixture):
         return {
             "available": False,
             "reason": (
-                "Insufficient historical data for this competition "
-                "and these teams."
+                "Insufficient historical data. "
+                "At least 20 competition results and "
+                "four relevant home and away records are required."
             ),
             "fixture_id": fixture.id,
         }
@@ -266,8 +218,6 @@ def analyse_fixture(db: Session, fixture: Fixture):
         expected["away_expected_goals"]
     )
 
-    probabilities = calculate_market_probabilities(matrix)
-
     return {
         "available": True,
         "fixture_id": fixture.id,
@@ -275,6 +225,6 @@ def analyse_fixture(db: Session, fixture: Fixture):
         "away_team": fixture.away_team,
         "league": fixture.league_name,
         "expected_goals": expected,
-        "probabilities": probabilities,
+        "probabilities": calculate_market_probabilities(matrix),
         "model_version": MODEL_VERSION,
-              }
+                }
