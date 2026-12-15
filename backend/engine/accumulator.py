@@ -1,4 +1,5 @@
 from itertools import combinations
+from datetime import datetime, timezone
 
 from backend.config import (
     MIN_ACCUMULATOR_ODDS,
@@ -14,8 +15,36 @@ from backend.engine.poisson import analyse_fixture
 from backend.models import Odds
 
 
+MAX_ODDS_AGE_HOURS = 36
+
+
+def normalise_name(value: str):
+    return "".join(
+        char.lower()
+        for char in (value or "")
+        if char.isalnum()
+    )
+
+
+def odds_are_fresh(odd: Odds):
+    captured = odd.captured_at
+
+    if captured is None:
+        return False
+
+    if captured.tzinfo is None:
+        captured = captured.replace(tzinfo=timezone.utc)
+
+    age_hours = (
+        datetime.now(timezone.utc) - captured
+    ).total_seconds() / 3600
+
+    return 0 <= age_hours <= MAX_ODDS_AGE_HOURS
+
+
 def build_candidates(db, fixtures):
     candidates = []
+    preferred = normalise_name(PREFERRED_BOOKMAKER)
 
     for fixture in fixtures:
         analysis = analyse_fixture(db, fixture)
@@ -25,14 +54,17 @@ def build_candidates(db, fixtures):
 
         odds_rows = (
             db.query(Odds)
-            .filter(
-                Odds.fixture_id == fixture.id,
-                Odds.bookmaker.ilike(PREFERRED_BOOKMAKER)
-            )
+            .filter(Odds.fixture_id == fixture.id)
             .all()
         )
 
         for odd in odds_rows:
+            if normalise_name(odd.bookmaker) != preferred:
+                continue
+
+            if not odds_are_fresh(odd):
+                continue
+
             market = odd.market.upper()
             selection = odd.selection
 
@@ -78,7 +110,7 @@ def build_candidates(db, fixtures):
     return candidates
 
 
-def _valid_combination(legs):
+def valid_combination(legs):
     fixture_ids = [leg["fixture_id"] for leg in legs]
 
     if len(fixture_ids) != len(set(fixture_ids)):
@@ -106,11 +138,11 @@ def choose_accumulator(candidates):
     for number_of_legs in range(MIN_LEGS, upper_legs + 1):
         for combination in combinations(
             candidates,
-            number_of_legs
+            number_of_legs,
         ):
             legs = list(combination)
 
-            if not _valid_combination(legs):
+            if not valid_combination(legs):
                 continue
 
             total_odds = 1.0
@@ -139,7 +171,7 @@ def choose_accumulator(candidates):
                 "total_odds": total_odds,
                 "estimated_probability": estimated_probability,
                 "expected_value": expected_value,
-                "bookmaker": PREFERRED_BOOKMAKER,
+                "bookmaker": legs[0]["bookmaker"],
             }
 
             if (
