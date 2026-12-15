@@ -2,7 +2,13 @@
 .venv/
 venv/
 __pycache__/
-*.pyc
+*.py[cod]
 .pytest_cache/
-data/
+.coverage
+htmlcov/
 .DS_Store
+.idea/
+.vscode/
+predictor.db
+*.sqlite
+*.sqlite3
