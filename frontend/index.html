@@ -1,0 +1,335 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#101722">
+    <meta name="description" content="Predictor football analytics and accumulator analysis.">
+    <title>Predictor | Football Analytics</title>
+    <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+    <div class="app-shell">
+        <aside class="sidebar" id="sidebar">
+            <div class="brand">
+                <div class="brand-mark">P</div>
+                <div>
+                    <div class="brand-name">PREDICTOR</div>
+                    <div class="brand-subtitle">FOOTBALL INTELLIGENCE</div>
+                </div>
+            </div>
+
+            <div class="nav-label">WORKSPACE</div>
+            <nav class="navigation">
+                <button class="nav-link active" data-page="dashboard">
+                    <span>▦</span> Dashboard
+                </button>
+                <button class="nav-link" data-page="fixtures">
+                    <span>⚽</span> Fixtures
+                </button>
+                <button class="nav-link" data-page="analysis">
+                    <span>⌁</span> Match analysis
+                </button>
+                <button class="nav-link" data-page="performance">
+                    <span>▤</span> Performance
+                </button>
+            </nav>
+
+            <div class="nav-label admin-label">MANAGEMENT</div>
+            <nav class="navigation">
+                <button class="nav-link" data-page="admin">
+                    <span>⚙</span> Administration
+                </button>
+            </nav>
+
+            <div class="sidebar-bottom">
+                <div class="system-status">
+                    <span class="status-dot"></span>
+                    <span>System interface</span>
+                </div>
+                <div class="sidebar-version">PREDICTOR v1.0</div>
+            </div>
+        </aside>
+
+        <main class="main-content">
+            <header class="topbar">
+                <button class="menu-button" id="menuButton" aria-label="Toggle menu">☰</button>
+                <div>
+                    <div class="topbar-title" id="pageTitle">Dashboard</div>
+                    <div class="topbar-date" id="currentDate"></div>
+                </div>
+                <div class="topbar-right">
+                    <span class="public-label">PUBLIC PLATFORM</span>
+                    <button class="refresh-button" id="refreshButton">↻ Refresh</button>
+                </div>
+            </header>
+
+            <div class="page-container">
+
+                <!-- DASHBOARD -->
+                <section class="page active" id="page-dashboard">
+                    <div class="welcome-row">
+                        <div>
+                            <div class="eyebrow">DAILY FOOTBALL INTELLIGENCE</div>
+                            <h1>Today's overview</h1>
+                            <p class="muted">Data-driven football analysis. No forced predictions.</p>
+                        </div>
+                        <div class="date-chip" id="todayChip"></div>
+                    </div>
+
+                    <div class="stats-grid">
+                        <article class="stat-card">
+                            <div class="stat-label">TOTAL PREDICTIONS</div>
+                            <div class="stat-value" id="statTotal">—</div>
+                            <div class="stat-note">Published accumulators</div>
+                        </article>
+                        <article class="stat-card">
+                            <div class="stat-label">WIN RATE</div>
+                            <div class="stat-value" id="statWinRate">—</div>
+                            <div class="stat-note">Settled predictions</div>
+                        </article>
+                        <article class="stat-card">
+                            <div class="stat-label">WON</div>
+                            <div class="stat-value positive" id="statWon">—</div>
+                            <div class="stat-note">Winning accumulators</div>
+                        </article>
+                        <article class="stat-card">
+                            <div class="stat-label">PENDING</div>
+                            <div class="stat-value" id="statPending">—</div>
+                            <div class="stat-note">Awaiting settlement</div>
+                        </article>
+                    </div>
+
+                    <div class="section-heading">
+                        <div>
+                            <div class="eyebrow">TODAY'S SELECTION</div>
+                            <h2>Daily recommendation</h2>
+                        </div>
+                        <span class="live-tag">DAILY REPORT</span>
+                    </div>
+
+                    <div id="recommendationContainer">
+                        <div class="empty-state">
+                            <div class="empty-icon">◎</div>
+                            <h3>Loading recommendation</h3>
+                            <p>Checking today's published analysis.</p>
+                        </div>
+                    </div>
+
+                    <div class="section-heading lower-heading">
+                        <div>
+                            <div class="eyebrow">UPCOMING FOOTBALL</div>
+                            <h2>Next fixtures</h2>
+                        </div>
+                        <button class="text-button" data-go="fixtures">View all →</button>
+                    </div>
+
+                    <div id="dashboardFixtures" class="fixture-list">
+                        <div class="empty-state compact">Loading fixtures...</div>
+                    </div>
+                </section>
+
+                <!-- FIXTURES -->
+                <section class="page" id="page-fixtures">
+                    <div class="page-intro">
+                        <div class="eyebrow">MATCH CENTRE</div>
+                        <h1>Upcoming fixtures</h1>
+                        <p class="muted">Explore scheduled matches and available statistical analysis.</p>
+                    </div>
+                    <div id="fixturesContainer" class="fixture-list">
+                        <div class="empty-state">Loading fixtures...</div>
+                    </div>
+                </section>
+
+                <!-- ANALYSIS -->
+                <section class="page" id="page-analysis">
+                    <div class="page-intro">
+                        <div class="eyebrow">STATISTICAL ENGINE</div>
+                        <h1>Match analysis</h1>
+                        <p class="muted">Select a fixture to inspect its estimated probabilities.</p>
+                    </div>
+
+                    <div class="panel">
+                        <label for="analysisFixture">Select fixture</label>
+                        <select id="analysisFixture">
+                            <option value="">Choose a fixture</option>
+                        </select>
+                        <button class="primary-button" id="analyseButton">Analyse match</button>
+                    </div>
+
+                    <div id="analysisContainer"></div>
+                </section>
+
+                <!-- PERFORMANCE -->
+                <section class="page" id="page-performance">
+                    <div class="page-intro">
+                        <div class="eyebrow">TRANSPARENCY & TRACK RECORD</div>
+                        <h1>Performance</h1>
+                        <p class="muted">Historical recommendations and settled outcomes.</p>
+                    </div>
+
+                    <div class="stats-grid">
+                        <article class="stat-card">
+                            <div class="stat-label">TOTAL</div>
+                            <div class="stat-value" id="performanceTotal">—</div>
+                        </article>
+                        <article class="stat-card">
+                            <div class="stat-label">WON</div>
+                            <div class="stat-value positive" id="performanceWon">—</div>
+                        </article>
+                        <article class="stat-card">
+                            <div class="stat-label">LOST</div>
+                            <div class="stat-value negative" id="performanceLost">—</div>
+                        </article>
+                        <article class="stat-card">
+                            <div class="stat-label">WIN RATE</div>
+                            <div class="stat-value" id="performanceRate">—</div>
+                        </article>
+                    </div>
+
+                    <div class="panel">
+                        <div class="panel-heading">
+                            <h2>Recommendation history</h2>
+                        </div>
+                        <div id="historyContainer">
+                            <div class="empty-state compact">Loading history...</div>
+                        </div>
+                    </div>
+
+                    <p class="disclaimer">
+                        Historical results do not guarantee future outcomes. Performance
+                        figures are based on recorded and settled recommendations.
+                    </p>
+                </section>
+
+                <!-- ADMIN -->
+                <section class="page" id="page-admin">
+                    <div class="page-intro">
+                        <div class="eyebrow">CONTROL CENTRE</div>
+                        <h1>Administration</h1>
+                        <p class="muted">Manage Predictor's data and daily analysis.</p>
+                    </div>
+
+                    <div id="adminLogin" class="panel admin-login">
+                        <h2>Administrator access</h2>
+                        <p class="muted">Enter your administrator password to continue.</p>
+                        <label for="adminPassword">Administrator password</label>
+                        <input id="adminPassword" type="password" autocomplete="current-password"
+                               placeholder="Enter password">
+                        <button class="primary-button" id="adminLoginButton">Unlock administration</button>
+                        <div id="adminLoginMessage" class="form-message"></div>
+                    </div>
+
+                    <div id="adminPanel" class="hidden">
+                        <div class="admin-toolbar">
+                            <div>
+                                <span class="status-dot"></span>
+                                Administrator session active
+                            </div>
+                            <button class="secondary-button" id="adminLogout">Lock administration</button>
+                        </div>
+
+                        <div class="admin-grid">
+                            <div class="panel">
+                                <h2>Add fixture</h2>
+                                <form id="fixtureForm">
+                                    <label>Home team</label>
+                                    <input name="home_team" required maxlength="100">
+                                    <label>Away team</label>
+                                    <input name="away_team" required maxlength="100">
+                                    <label>Competition</label>
+                                    <input name="competition" maxlength="150">
+                                    <label>Kickoff date and time</label>
+                                    <input name="kickoff" type="datetime-local" required>
+                                    <button class="primary-button" type="submit">Save fixture</button>
+                                </form>
+                            </div>
+
+                            <div class="panel">
+                                <h2>Add historical result</h2>
+                                <form id="historicalForm">
+                                    <label>Home team</label>
+                                    <input name="home_team" required maxlength="100">
+                                    <label>Away team</label>
+                                    <input name="away_team" required maxlength="100">
+                                    <div class="form-two">
+                                        <div>
+                                            <label>Home goals</label>
+                                            <input name="home_goals" type="number" min="0" max="30" required>
+                                        </div>
+                                        <div>
+                                            <label>Away goals</label>
+                                            <input name="away_goals" type="number" min="0" max="30" required>
+                                        </div>
+                                    </div>
+                                    <label>Match date</label>
+                                    <input name="match_date" type="date" required>
+                                    <label>Competition</label>
+                                    <input name="competition" maxlength="150">
+                                    <button class="primary-button" type="submit">Save result</button>
+                                </form>
+                            </div>
+
+                            <div class="panel">
+                                <h2>Add bookmaker odds</h2>
+                                <form id="oddsForm">
+                                    <label>Fixture</label>
+                                    <select name="fixture_id" id="oddsFixture" required>
+                                        <option value="">Select fixture</option>
+                                    </select>
+                                    <label>Market</label>
+                                    <select name="market" required>
+                                        <option value="1X2">1X2</option>
+                                        <option value="DOUBLE_CHANCE">Double chance</option>
+                                        <option value="TOTAL_GOALS">Total goals</option>
+                                        <option value="BTTS">Both teams to score</option>
+                                    </select>
+                                    <label>Selection</label>
+                                    <input name="selection" required placeholder="Example: Over 2.5">
+                                    <label>Decimal odds</label>
+                                    <input name="decimal_odds" type="number" min="1.01" max="1000"
+                                           step="0.01" required>
+                                    <label>Bookmaker</label>
+                                    <input name="bookmaker" value="PremierBet" required>
+                                    <button class="primary-button" type="submit">Save odds</button>
+                                </form>
+                            </div>
+
+                            <div class="panel">
+                                <h2>Import historical results</h2>
+                                <p class="muted small">
+                                    CSV columns: match_date, home_team, away_team,
+                                    home_goals, away_goals. Optional: competition.
+                                </p>
+                                <form id="csvForm">
+                                    <label>CSV file</label>
+                                    <input type="file" name="file" accept=".csv" required>
+                                    <button class="primary-button" type="submit">Import results</button>
+                                </form>
+                            </div>
+                        </div>
+
+                        <div class="panel run-panel">
+                            <div>
+                                <h2>Daily analysis</h2>
+                                <p class="muted">Run today's analysis once. A recommendation
+                                   already recorded for today will not be replaced.</p>
+                            </div>
+                            <button class="primary-button" id="runDailyButton">Run daily analysis</button>
+                            <div id="dailyRunMessage" class="form-message"></div>
+                        </div>
+                    </div>
+                </section>
+
+                <footer class="footer">
+                    <span>PREDICTOR</span>
+                    <span>Independent football analytics · No guaranteed outcomes</span>
+                </footer>
+            </div>
+        </main>
+    </div>
+
+    <div id="toast" class="toast" role="status"></div>
+    <script src="/static/app.js" defer></script>
+</body>
+                          </html>
