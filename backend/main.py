@@ -1,601 +1,448 @@
-import os
-import secrets
-import csv
-import io
-
-from pathlib import Path
 from datetime import datetime, timezone
-from typing import Optional
+from pathlib import Path
+import secrets
 
-from dotenv import load_dotenv
 from fastapi import (
     FastAPI,
-    HTTPException,
-    Header,
     Depends,
-    UploadFile,
-    File
+    Header,
+    HTTPException,
 )
-from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from sqlalchemy import func
+from sqlalchemy.orm import Session
 
-from backend.db import (
-    init_db,
+from backend.config import (
+    APP_NAME,
+    ADMIN_API_KEY,
+    PREFERRED_BOOKMAKER,
+)
+from backend.database import (
+    create_database,
     get_db,
-    add_fixture,
-    add_historical_match,
-    add_odds,
-    get_fixtures,
-    get_historical_matches,
-    get_latest_recommendation
+)
+from backend.models import (
+    DailyRun,
+    Fixture,
+    Odds,
+    Recommendation,
+    RecommendationLeg,
+    SyncLog,
+)
+from backend.schemas import (
+    FixtureCreate,
+    OddsCreate,
+    ResultCreate,
+)
+from backend.engine.poisson import analyse_fixture
+from backend.services.sync import sync_recent_data
+from backend.services.recommendations import (
+    generate_daily_recommendation,
+    settle_fixture,
 )
 
-from backend.model import (
-    predict_fixture,
-    MODEL_VERSION
-)
-from backend.settlement import settle_fixture
 
 ROOT = Path(__file__).resolve().parent.parent
-
-load_dotenv(ROOT / ".env")
-
 FRONTEND = ROOT / "frontend"
 
-ADMIN_PASSWORD = os.getenv(
-    "ADMIN_PASSWORD",
-    ""
-)
-
 app = FastAPI(
-    title="Predictor API",
+    title=APP_NAME,
     version="1.0.0",
-    description="Football forecasting and accumulator analysis."
-)
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=False,
-    allow_methods=["GET", "POST"],
-    allow_headers=["Content-Type", "X-Admin-Key"]
+    description="Football analysis and accumulator recommendation platform."
 )
 
 
 @app.on_event("startup")
 def startup():
-    init_db()
+    create_database()
 
 
 def require_admin(
-    x_admin_key: Optional[str] = Header(
-        default=None,
-        alias="X-Admin-Key"
-    )
+    x_admin_key: str | None = Header(default=None)
 ):
-    if not ADMIN_PASSWORD:
+    if not ADMIN_API_KEY:
         raise HTTPException(
             status_code=503,
-            detail="Administration is not configured."
+            detail="Admin authentication is not configured."
         )
 
     if not x_admin_key or not secrets.compare_digest(
         x_admin_key,
-        ADMIN_PASSWORD
+        ADMIN_API_KEY
     ):
         raise HTTPException(
             status_code=401,
-            detail="Invalid administrator password."
+            detail="Invalid administrator key."
         )
 
     return True
 
 
-class FixtureInput(BaseModel):
-    home_team: str = Field(min_length=2, max_length=100)
-    away_team: str = Field(min_length=2, max_length=100)
-    kickoff: str
-    competition: str = Field(default="", max_length=150)
-    external_id: Optional[str] = None
-
-
-class HistoricalInput(BaseModel):
-    home_team: str = Field(min_length=2, max_length=100)
-    away_team: str = Field(min_length=2, max_length=100)
-    home_goals: int = Field(ge=0, le=30)
-    away_goals: int = Field(ge=0, le=30)
-    match_date: str
-    competition: str = Field(default="", max_length=150)
-
-
-class OddsInput(BaseModel):
-    fixture_id: int = Field(gt=0)
-    market: str
-    selection: str
-    decimal_odds: float = Field(gt=1, le=1000)
-    bookmaker: str = Field(default="Manual", max_length=100)
-
-
-def validate_date(value):
-    try:
-        datetime.fromisoformat(
-            value.replace("Z", "+00:00")
-        )
-    except (ValueError, AttributeError):
-        raise HTTPException(
-            status_code=400,
-            detail="Date must use ISO 8601 format."
-        )
-
-
 @app.get("/api/health")
 def health():
     return {
-        "status": "online",
-        "application": "Predictor",
-        "model_version": MODEL_VERSION,
-        "timestamp": datetime.now(
-            timezone.utc
-        ).isoformat()
+        "status": "ok",
+        "application": APP_NAME,
+        "time": datetime.now(timezone.utc).isoformat(),
     }
 
 
 @app.get("/api/fixtures")
-def fixtures():
-    return {
-        "fixtures": get_fixtures()
-    }
+def list_fixtures(
+    days: int = 7,
+    db: Session = Depends(get_db)
+):
+    days = max(1, min(days, 30))
+
+    fixtures = (
+        db.query(Fixture)
+        .order_by(Fixture.kickoff.asc())
+        .limit(1000)
+        .all()
+    )
+
+    return [
+        {
+            "id": f.id,
+            "external_id": f.external_id,
+            "league_id": f.league_id,
+            "league_name": f.league_name,
+            "home_team": f.home_team,
+            "away_team": f.away_team,
+            "kickoff": f.kickoff,
+            "status": f.status,
+            "home_goals": f.home_goals,
+            "away_goals": f.away_goals,
+        }
+        for f in fixtures
+    ]
 
 
 @app.get("/api/fixtures/{fixture_id}/analysis")
-def fixture_analysis(fixture_id: int):
+def fixture_analysis(
+    fixture_id: int,
+    db: Session = Depends(get_db)
+):
+    fixture = db.get(Fixture, fixture_id)
 
-    with get_db() as db:
-        fixture = db.execute("""
-            SELECT *
-            FROM fixtures
-            WHERE id = ?
-        """, (fixture_id,)).fetchone()
+    if fixture is None:
+        raise HTTPException(404, "Fixture not found.")
 
-    if not fixture:
-        raise HTTPException(
-            status_code=404,
-            detail="Fixture not found."
-        )
-
-    matches = get_historical_matches()
-
-    try:
-        analysis = predict_fixture(
-            fixture["home_team"],
-            fixture["away_team"],
-            matches
-        )
-    except ValueError as error:
-        raise HTTPException(
-            status_code=422,
-            detail=str(error)
-        )
-
-    analysis["fixture_id"] = fixture_id
-    analysis["kickoff"] = fixture["kickoff"]
-    analysis["competition"] = fixture["competition"]
-
-    return analysis
+    return analyse_fixture(db, fixture)
 
 
 @app.get("/api/recommendation/latest")
-def latest_recommendation():
-    recommendation = get_latest_recommendation()
+def latest_recommendation(
+    db: Session = Depends(get_db)
+):
+    recommendation = (
+        db.query(Recommendation)
+        .order_by(
+            Recommendation.recommendation_date.desc()
+        )
+        .first()
+    )
 
-    if not recommendation:
-        return {
-            "status": "no_recommendation",
-            "message": "No recommendation has been published yet."
-        }
+    if recommendation is None:
+        return None
 
-    return recommendation
+    return recommendation_to_dict(recommendation)
 
 
 @app.get("/api/history")
-def history():
+def recommendation_history(
+    limit: int = 50,
+    db: Session = Depends(get_db)
+):
+    limit = max(1, min(limit, 200))
 
-    with get_db() as db:
-        recommendations = db.execute("""
-            SELECT *
-            FROM recommendations
-            ORDER BY recommendation_date DESC
-            LIMIT 100
-        """).fetchall()
+    recommendations = (
+        db.query(Recommendation)
+        .order_by(
+            Recommendation.recommendation_date.desc()
+        )
+        .limit(limit)
+        .all()
+    )
 
-        output = []
+    return [
+        recommendation_to_dict(item)
+        for item in recommendations
+    ]
 
-        for row in recommendations:
-            item = dict(row)
 
-            legs = db.execute("""
-                SELECT
-                    rl.*,
-                    f.home_team,
-                    f.away_team,
-                    f.kickoff,
-                    f.competition
-                FROM recommendation_legs rl
-                JOIN fixtures f ON f.id = rl.fixture_id
-                WHERE rl.recommendation_id = ?
-            """, (item["id"],)).fetchall()
-
-            item["legs"] = [
-                dict(leg) for leg in legs
-            ]
-
-            output.append(item)
-
+def recommendation_to_dict(item):
     return {
-        "recommendations": output
+        "id": item.id,
+        "recommendation_date": item.recommendation_date,
+        "status": item.status,
+        "total_odds": item.total_odds,
+        "estimated_probability": item.estimated_probability,
+        "expected_value": item.expected_value,
+        "model_version": item.model_version,
+        "bookmaker": item.bookmaker,
+        "note": item.note,
+        "published_at": (
+            item.published_at.isoformat()
+            if item.published_at else None
+        ),
+        "legs": [
+            {
+                "id": leg.id,
+                "fixture_id": leg.fixture_id,
+                "home_team": leg.fixture.home_team,
+                "away_team": leg.fixture.away_team,
+                "kickoff": leg.fixture.kickoff,
+                "market": leg.market,
+                "selection": leg.selection,
+                "odds": leg.odds,
+                "probability": leg.probability,
+                "result": leg.result,
+            }
+            for leg in item.legs
+        ],
     }
 
 
 @app.get("/api/performance")
-def performance():
+def performance(db: Session = Depends(get_db)):
+    settled = (
+        db.query(Recommendation)
+        .filter(
+            Recommendation.status.in_(["won", "lost"])
+        )
+        .all()
+    )
 
-    with get_db() as db:
-        totals = db.execute("""
-            SELECT
-                COUNT(*) AS total,
-                SUM(
-                    CASE WHEN status = 'won'
-                    THEN 1 ELSE 0 END
-                ) AS won,
-                SUM(
-                    CASE WHEN status = 'lost'
-                    THEN 1 ELSE 0 END
-                ) AS lost,
-                SUM(
-                    CASE WHEN status = 'pending'
-                    THEN 1 ELSE 0 END
-                ) AS pending,
-                SUM(
-                    CASE WHEN status = 'won'
-                    THEN total_odds - 1
-                    WHEN status = 'lost'
-                    THEN -1
-                    ELSE 0 END
-                ) AS net_units
-            FROM recommendations
-            WHERE status IN ('won', 'lost', 'pending')
-        """).fetchone()
+    won = sum(1 for item in settled if item.status == "won")
+    lost = sum(1 for item in settled if item.status == "lost")
+    total = won + lost
 
-    total = totals["total"] or 0
-    won = totals["won"] or 0
-    lost = totals["lost"] or 0
-    pending = totals["pending"] or 0
-    settled = won + lost
+    net_units = 0.0
 
-    net_units = float(totals["net_units"] or 0)
+    for item in settled:
+        if item.status == "won":
+            net_units += (item.total_odds or 0) - 1
+        else:
+            net_units -= 1
 
     roi = (
-        net_units / settled * 100
-        if settled else None
+        (net_units / total) * 100
+        if total else 0.0
     )
 
     success_rate = (
-        won / settled * 100
-        if settled else None
+        (won / total) * 100
+        if total else 0.0
     )
 
     return {
         "total": total,
         "won": won,
         "lost": lost,
-        "pending": pending,
-        "settled": settled,
-        "net_units": round(net_units, 4),
-        "roi": round(roi, 2) if roi is not None else None,
-        "success_rate": (
-            round(success_rate, 2)
-            if success_rate is not None
-            else None
+        "pending": (
+            db.query(Recommendation)
+            .filter(Recommendation.status == "pending")
+            .count()
         ),
-        "staking_method": "One unit per accumulator"
+        "no_pick": (
+            db.query(Recommendation)
+            .filter(Recommendation.status == "no_pick")
+            .count()
+        ),
+        "net_units": round(net_units, 4),
+        "roi": round(roi, 2),
+        "success_rate": round(success_rate, 2),
+        "stake_basis": "1 unit per accumulator",
     }
-@app.post(
-    "/api/admin/fixtures/{fixture_id}/result",
-    dependencies=[Depends(require_admin)]
-)
-def enter_fixture_result(
+
+
+@app.post("/api/admin/verify")
+def verify_admin(
+    _: bool = Depends(require_admin)
+):
+    return {"authenticated": True}
+
+
+@app.post("/api/admin/fixtures")
+def create_fixture(
+    payload: FixtureCreate,
+    db: Session = Depends(get_db),
+    _: bool = Depends(require_admin)
+):
+    fixture = Fixture(
+        league_id=payload.league_id,
+        league_name=payload.league_name,
+        season=payload.season,
+        home_team=payload.home_team,
+        away_team=payload.away_team,
+        kickoff=payload.kickoff,
+        status="scheduled",
+        source="manual",
+    )
+
+    db.add(fixture)
+    db.commit()
+    db.refresh(fixture)
+
+    return {"id": fixture.id, "created": True}
+
+
+@app.post("/api/admin/odds")
+def create_odds(
+    payload: OddsCreate,
+    db: Session = Depends(get_db),
+    _: bool = Depends(require_admin)
+):
+    fixture = db.get(Fixture, payload.fixture_id)
+
+    if fixture is None:
+        raise HTTPException(404, "Fixture not found.")
+
+    existing = (
+        db.query(Odds)
+        .filter(
+            Odds.fixture_id == payload.fixture_id,
+            Odds.bookmaker == payload.bookmaker,
+            Odds.market == payload.market.upper(),
+            Odds.selection == payload.selection,
+        )
+        .first()
+    )
+
+    if existing:
+        existing.decimal_odds = payload.decimal_odds
+        existing.source = "manual"
+        existing.captured_at = datetime.now(timezone.utc)
+    else:
+        db.add(
+            Odds(
+                fixture_id=payload.fixture_id,
+                bookmaker=payload.bookmaker,
+                market=payload.market.upper(),
+                selection=payload.selection,
+                decimal_odds=payload.decimal_odds,
+                source="manual",
+            )
+        )
+
+    db.commit()
+
+    return {
+        "saved": True,
+        "bookmaker": payload.bookmaker,
+        "preferred_bookmaker": PREFERRED_BOOKMAKER,
+    }
+
+
+@app.post("/api/admin/fixtures/{fixture_id}/result")
+def record_result(
     fixture_id: int,
-    data: dict
+    payload: ResultCreate,
+    db: Session = Depends(get_db),
+    _: bool = Depends(require_admin)
+):
+    fixture = db.get(Fixture, fixture_id)
+
+    if fixture is None:
+        raise HTTPException(404, "Fixture not found.")
+
+    result = settle_fixture(
+        db,
+        fixture,
+        payload.home_goals,
+        payload.away_goals,
+    )
+
+    return {"saved": True, **result}
+
+
+@app.post("/api/admin/sync")
+def admin_sync(
+    db: Session = Depends(get_db),
+    _: bool = Depends(require_admin)
 ):
     try:
-        home_goals = int(data["home_goals"])
-        away_goals = int(data["away_goals"])
-    except (KeyError, TypeError, ValueError):
+        return sync_recent_data(db)
+
+    except Exception as exc:
         raise HTTPException(
-            status_code=400,
-            detail="Provide valid home_goals and away_goals."
-        )
-
-    if not 0 <= home_goals <= 30:
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid home score."
-        )
-
-    if not 0 <= away_goals <= 30:
-        raise HTTPException(
-            status_code=400,
-            detail="Invalid away score."
-        )
-
-    with get_db() as db:
-        fixture = db.execute("""
-            SELECT id, status
-            FROM fixtures
-            WHERE id = ?
-        """, (fixture_id,)).fetchone()
-
-        if not fixture:
-            raise HTTPException(
-                status_code=404,
-                detail="Fixture not found."
-            )
-
-        updated_legs = settle_fixture(
-            db,
-            fixture_id,
-            home_goals,
-            away_goals
-        )
-
-        db.execute("""
-            UPDATE fixtures
-            SET status = 'finished',
-                home_goals = ?,
-                away_goals = ?
-            WHERE id = ?
-        """, (
-            home_goals,
-            away_goals,
-            fixture_id
-        ))
-
-    return {
-        "success": True,
-        "fixture_id": fixture_id,
-        "score": f"{home_goals}-{away_goals}",
-        "settled_legs": updated_legs
-                }
-@app.post(
-    "/api/admin/fixtures",
-    dependencies=[Depends(require_admin)]
-)
-def create_fixture(data: FixtureInput):
-
-    if data.home_team.strip().lower() == (
-        data.away_team.strip().lower()
-    ):
-        raise HTTPException(
-            status_code=400,
-            detail="Home and away teams must be different."
-        )
-
-    validate_date(data.kickoff)
-
-    try:
-        fixture_id = add_fixture(
-            data.home_team.strip(),
-            data.away_team.strip(),
-            data.kickoff,
-            data.competition.strip(),
-            data.external_id
-        )
-    except Exception:
-        raise HTTPException(
-            status_code=409,
-            detail="Fixture could not be saved. Check for duplicates."
-        )
-
-    return {
-        "success": True,
-        "fixture_id": fixture_id
-    }
+            502,
+            detail=str(exc)
+        ) from exc
 
 
-@app.post(
-    "/api/admin/historical",
-    dependencies=[Depends(require_admin)]
-)
-def create_historical_match(data: HistoricalInput):
+@app.post("/api/admin/run-daily")
+def run_daily(
+    db: Session = Depends(get_db),
+    _: bool = Depends(require_admin)
+):
+    today = datetime.now(
+        timezone.utc
+    ).date().isoformat()
 
-    if data.home_team.strip().lower() == (
-        data.away_team.strip().lower()
-    ):
-        raise HTTPException(
-            status_code=400,
-            detail="Teams must be different."
-        )
-
-    validate_date(data.match_date)
-
-    add_historical_match(
-        data.home_team.strip(),
-        data.away_team.strip(),
-        data.home_goals,
-        data.away_goals,
-        data.match_date,
-        data.competition.strip()
+    existing_run = (
+        db.query(DailyRun)
+        .filter(DailyRun.run_date == today)
+        .first()
     )
 
-    return {
-        "success": True,
-        "message": "Historical match saved."
-    }
-
-
-@app.post(
-    "/api/admin/odds",
-    dependencies=[Depends(require_admin)]
-)
-def create_odds(data: OddsInput):
-
-    with get_db() as db:
-        fixture = db.execute("""
-            SELECT id
-            FROM fixtures
-            WHERE id = ?
-        """, (data.fixture_id,)).fetchone()
-
-    if not fixture:
-        raise HTTPException(
-            status_code=404,
-            detail="Fixture not found."
-        )
-
-    add_odds(
-        data.fixture_id,
-        data.market.strip(),
-        data.selection.strip(),
-        data.decimal_odds,
-        data.bookmaker.strip()
-    )
-
-    return {
-        "success": True,
-        "message": "Odds saved."
-    }
-
-
-@app.post(
-    "/api/admin/import-results",
-    dependencies=[Depends(require_admin)]
-)
-async def import_results(file: UploadFile = File(...)):
-
-    if not file.filename.lower().endswith(".csv"):
-        raise HTTPException(
-            status_code=400,
-            detail="Upload a CSV file."
-        )
-
-    content = await file.read()
-
-    if len(content) > 5_000_000:
-        raise HTTPException(
-            status_code=413,
-            detail="CSV file is too large."
-        )
-
-    try:
-        decoded = content.decode("utf-8-sig")
-        reader = csv.DictReader(
-            io.StringIO(decoded)
-        )
-
-        required = {
-            "match_date",
-            "home_team",
-            "away_team",
-            "home_goals",
-            "away_goals"
+    if existing_run and existing_run.status == "success":
+        return {
+            "status": "already_run",
+            "message": "A successful daily run already exists.",
         }
 
-        if not required.issubset(
-            set(reader.fieldnames or [])
-        ):
-            raise ValueError(
-                "CSV is missing required columns."
-            )
+    run = existing_run or DailyRun(
+        run_date=today,
+        status="running",
+    )
 
-        rows = list(reader)
+    run.status = "running"
+    run.message = "Daily process started."
+    db.add(run)
+    db.commit()
 
-        if len(rows) > 10000:
-            raise ValueError(
-                "Maximum import size is 10,000 matches."
-            )
+    try:
+        sync_result = sync_recent_data(db)
+        recommendation = generate_daily_recommendation(db)
 
-        validated = []
+        run.status = "success"
+        run.message = (
+            f"Sync: {sync_result['status']}. "
+            f"Recommendation: {recommendation.status}."
+        )
+        run.completed_at = datetime.now(timezone.utc)
+        db.commit()
 
-        for row in rows:
-            validate_date(row["match_date"])
+        return {
+            "status": "success",
+            "sync": sync_result,
+            "recommendation": recommendation_to_dict(
+                recommendation
+            ),
+        }
 
-            home_goals = int(row["home_goals"])
-            away_goals = int(row["away_goals"])
+    except Exception as exc:
+        db.rollback()
 
-            if not 0 <= home_goals <= 30:
-                raise ValueError("Invalid home goals.")
-
-            if not 0 <= away_goals <= 30:
-                raise ValueError("Invalid away goals.")
-
-            if not row["home_team"].strip():
-                raise ValueError("Missing home team.")
-
-            if not row["away_team"].strip():
-                raise ValueError("Missing away team.")
-
-            if (
-                row["home_team"].strip().lower()
-                == row["away_team"].strip().lower()
-            ):
-                raise ValueError("Duplicate teams in a match.")
-
-            validated.append({
-                "match_date": row["match_date"],
-                "home_team": row["home_team"].strip(),
-                "away_team": row["away_team"].strip(),
-                "home_goals": home_goals,
-                "away_goals": away_goals,
-                "competition": row.get(
-                    "competition", ""
-                ).strip()
-            })
-
-        if not validated:
-            raise ValueError("CSV contains no matches.")
-
-    except Exception as error:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Invalid CSV: {error}"
+        run = (
+            db.query(DailyRun)
+            .filter(DailyRun.run_date == today)
+            .first()
         )
 
-    with get_db() as db:
-        for row in validated:
-            db.execute("""
-                INSERT INTO historical_matches (
-                    competition,
-                    match_date,
-                    home_team,
-                    away_team,
-                    home_goals,
-                    away_goals
-                )
-                VALUES (?, ?, ?, ?, ?, ?)
-            """, (
-                row["competition"],
-                row["match_date"],
-                row["home_team"],
-                row["away_team"],
-                row["home_goals"],
-                row["away_goals"]
-            ))
+        if run:
+            run.status = "failed"
+            run.message = str(exc)
+            run.completed_at = datetime.now(timezone.utc)
+            db.commit()
 
-    return {
-        "success": True,
-        "imported": len(validated)
-    }
-
-
-if FRONTEND.exists():
-
-    app.mount(
-        "/static",
-        StaticFiles(directory=str(FRONTEND)),
-        name="static"
-    )
+        raise HTTPException(
+            500,
+            detail=f"Daily run failed: {exc}"
+        ) from exc
 
 
 @app.get("/")
@@ -603,12 +450,14 @@ def homepage():
     index = FRONTEND / "index.html"
 
     if not index.exists():
-        raise HTTPException(
-            status_code=404,
-            detail="Frontend not installed."
-        )
+        raise HTTPException(404, "Frontend not found.")
 
     return FileResponse(index)
-    from backend.daily_api import router as daily_router
 
-app.include_router(daily_router)
+
+if FRONTEND.exists():
+    app.mount(
+        "/static",
+        StaticFiles(directory=str(FRONTEND)),
+        name="static"
+)
