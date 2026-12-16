@@ -1,3 +1,4 @@
+
 from itertools import combinations
 from datetime import datetime, timezone
 
@@ -10,12 +11,12 @@ from backend.config import (
     MIN_EXPECTED_VALUE,
     PREFERRED_BOOKMAKER,
 )
-
 from backend.engine.poisson import analyse_fixture
 from backend.models import Odds
 
 
-MAX_ODDS_AGE_HOURS = 36
+MAX_ODDS_AGE_HOURS = 24
+MAX_CANDIDATES = 80
 
 
 def normalise_name(value: str):
@@ -65,32 +66,27 @@ def build_candidates(db, fixtures):
             if not odds_are_fresh(odd):
                 continue
 
-            market = odd.market.upper()
-            selection = odd.selection
-
-            market_probabilities = analysis[
-                "probabilities"
-            ].get(market)
-
-            if not market_probabilities:
+            if odd.decimal_odds <= 1:
                 continue
 
-            probability = market_probabilities.get(selection)
+            probabilities = analysis["probabilities"].get(
+                odd.market.upper()
+            )
+
+            if not probabilities:
+                continue
+
+            probability = probabilities.get(odd.selection)
 
             if probability is None:
                 continue
 
-            if probability < MIN_LEG_PROBABILITY:
+            if not MIN_LEG_PROBABILITY <= probability <= 1:
                 continue
 
-            if odd.decimal_odds <= 1:
-                continue
+            value = probability * odd.decimal_odds - 1.0
 
-            single_expected_value = (
-                probability * odd.decimal_odds
-            ) - 1.0
-
-            if single_expected_value <= 0:
+            if value <= 0:
                 continue
 
             candidates.append({
@@ -99,15 +95,22 @@ def build_candidates(db, fixtures):
                 "away_team": fixture.away_team,
                 "league": fixture.league_name,
                 "kickoff": fixture.kickoff,
-                "market": market,
-                "selection": selection,
-                "odds": odd.decimal_odds,
-                "probability": probability,
-                "single_expected_value": single_expected_value,
+                "market": odd.market.upper(),
+                "selection": odd.selection,
+                "odds": float(odd.decimal_odds),
+                "probability": float(probability),
+                "single_expected_value": value,
                 "bookmaker": odd.bookmaker,
+                "odds_source": odd.source,
+                "model_version": analysis["model_version"],
             })
 
-    return candidates
+    candidates.sort(
+        key=lambda item: item["single_expected_value"],
+        reverse=True,
+    )
+
+    return candidates[:MAX_CANDIDATES]
 
 
 def valid_combination(legs):
@@ -119,7 +122,10 @@ def valid_combination(legs):
     teams = set()
 
     for leg in legs:
-        for team in (leg["home_team"], leg["away_team"]):
+        for team in (
+            normalise_name(leg["home_team"]),
+            normalise_name(leg["away_team"]),
+        ):
             if team in teams:
                 return False
             teams.add(team)
@@ -132,25 +138,21 @@ def choose_accumulator(candidates):
         return None
 
     best = None
+    max_legs = min(MAX_LEGS, len(candidates))
 
-    upper_legs = min(MAX_LEGS, len(candidates))
-
-    for number_of_legs in range(MIN_LEGS, upper_legs + 1):
-        for combination in combinations(
-            candidates,
-            number_of_legs,
-        ):
+    for count in range(max(MIN_LEGS, 1), max_legs + 1):
+        for combination in combinations(candidates, count):
             legs = list(combination)
 
             if not valid_combination(legs):
                 continue
 
             total_odds = 1.0
-            estimated_probability = 1.0
+            probability = 1.0
 
             for leg in legs:
                 total_odds *= leg["odds"]
-                estimated_probability *= leg["probability"]
+                probability *= leg["probability"]
 
             if not (
                 MIN_ACCUMULATOR_ODDS
@@ -159,9 +161,7 @@ def choose_accumulator(candidates):
             ):
                 continue
 
-            expected_value = (
-                estimated_probability * total_odds
-            ) - 1.0
+            expected_value = probability * total_odds - 1.0
 
             if expected_value < MIN_EXPECTED_VALUE:
                 continue
@@ -169,15 +169,14 @@ def choose_accumulator(candidates):
             candidate = {
                 "legs": legs,
                 "total_odds": total_odds,
-                "estimated_probability": estimated_probability,
+                "estimated_probability": probability,
                 "expected_value": expected_value,
                 "bookmaker": legs[0]["bookmaker"],
             }
 
             if (
                 best is None
-                or candidate["expected_value"]
-                > best["expected_value"]
+                or candidate["expected_value"] > best["expected_value"]
             ):
                 best = candidate
 
