@@ -1,64 +1,76 @@
-const API = "/api";
 
+const API = "/api";
 const $ = (id) => document.getElementById(id);
 
 let fixturesCache = [];
+let activePage = "dashboard";
 
 function adminKey() {
   return sessionStorage.getItem("predictor_admin_key") || "";
 }
 
 async function api(path, options = {}) {
-  const headers = {
-    "Content-Type": "application/json",
-    ...(options.headers || {})
-  };
+  const headers = { ...(options.headers || {}) };
 
-  if (adminKey()) {
-    headers["X-Admin-Key"] = adminKey();
+  if (options.body && !headers["Content-Type"]) {
+    headers["Content-Type"] = "application/json";
   }
+
+  if (adminKey()) headers["X-Admin-Key"] = adminKey();
 
   const response = await fetch(`${API}${path}`, {
     ...options,
-    headers
+    headers,
   });
 
-  const text = await response.text();
+  const raw = await response.text();
   let data = null;
 
   try {
-    data = text ? JSON.parse(text) : null;
+    data = raw ? JSON.parse(raw) : null;
   } catch {
-    data = { detail: text };
+    data = { detail: raw };
   }
 
   if (!response.ok) {
-    throw new Error(
-      data?.detail || `Request failed (${response.status})`
-    );
+    throw new Error(data?.detail || `Request failed (${response.status})`);
   }
 
   return data;
 }
 
-function showToast(message) {
-  const toast = $("toast");
-  toast.textContent = message;
-  toast.classList.add("show");
-
-  window.setTimeout(() => {
-    toast.classList.remove("show");
-  }, 2800);
+function escapeHTML(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (char) => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#039;",
+  })[char]);
 }
 
-function formatDate(value) {
+function toast(message) {
+  const element = $("toast");
+  if (!element) return;
+
+  element.textContent = message;
+  element.classList.add("show");
+  window.setTimeout(() => element.classList.remove("show"), 2800);
+}
+
+function message(id, value, error = false) {
+  const element = $(id);
+  if (!element) return;
+
+  element.textContent = value || "";
+  element.style.color = error ? "#ff6b78" : "";
+}
+
+function dateText(value) {
   if (!value) return "—";
 
   const date = new Date(value);
-
-  if (Number.isNaN(date.getTime())) {
-    return value;
-  }
+  if (Number.isNaN(date.getTime())) return value;
 
   return date.toLocaleString("en-GB", {
     timeZone: "Africa/Luanda",
@@ -66,34 +78,67 @@ function formatDate(value) {
     month: "short",
     year: "numeric",
     hour: "2-digit",
-    minute: "2-digit"
+    minute: "2-digit",
   });
 }
 
 function percent(value) {
   if (value === null || value === undefined) return "—";
-  return `${(Number(value) * 100).toFixed(2)}%`;
+  return `${(Number(value) * 100).toFixed(1)}%`;
 }
 
-function decimal(value) {
+function odds(value) {
   if (value === null || value === undefined) return "—";
   return Number(value).toFixed(2);
 }
 
-function setMessage(elementId, message, error = false) {
-  const element = $(elementId);
-  element.textContent = message;
-  element.style.color = error ? "#ff6b78" : "";
+function showPage(page) {
+  activePage = page;
+
+  document.querySelectorAll(".page").forEach((section) => {
+    section.classList.toggle("active", section.id === `page-${page}`);
+  });
+
+  document.querySelectorAll(".nav-link").forEach((button) => {
+    button.classList.toggle("active", button.dataset.page === page);
+  });
+
+  const titles = {
+    dashboard: "Dashboard",
+    fixtures: "Fixtures",
+    analysis: "Match analysis",
+    performance: "Performance",
+    admin: "Administration",
+  };
+
+  $("pageTitle").textContent = titles[page] || "Predictor";
+  $("sidebar")?.classList.remove("open");
+}
+
+function setDates() {
+  const now = new Date();
+  const formatted = now.toLocaleDateString("en-GB", {
+    timeZone: "Africa/Luanda",
+    weekday: "long",
+    day: "2-digit",
+    month: "long",
+    year: "numeric",
+  });
+
+  if ($("currentDate")) $("currentDate").textContent = formatted;
+  if ($("todayChip")) $("todayChip").textContent = formatted;
 }
 
 async function loadHealth() {
   try {
-    await api("/health");
-    $("systemStatus").textContent = "System online";
-    $("systemStatus").style.color = "#38d9a9";
-  } catch {
-    $("systemStatus").textContent = "System unavailable";
-    $("systemStatus").style.color = "#ff6b78";
+    const data = await api("/health");
+    const status = $("systemStatus");
+
+    if (status) {
+      status.textContent = data.status === "ok" ? "System online" : "System issue";
+    }
+  } catch (error) {
+    console.error("Health check:", error);
   }
 }
 
@@ -101,232 +146,231 @@ async function loadPerformance() {
   try {
     const data = await api("/performance");
 
-    $("statTotal").textContent = data.total ?? 0;
-    $("statWinRate").textContent =
+    if ($("statTotal")) $("statTotal").textContent = data.total ?? 0;
+    if ($("statWinRate")) $("statWinRate").textContent =
       `${Number(data.success_rate || 0).toFixed(1)}%`;
+    if ($("statWon")) $("statWon").textContent = data.won ?? 0;
+    if ($("statPending")) $("statPending").textContent = data.pending ?? 0;
 
-    $("statROI").textContent =
-      `${Number(data.roi || 0).toFixed(2)}%`;
-
-    $("statNet").textContent =
-      Number(data.net_units || 0).toFixed(2);
+    if ($("performanceTotal")) $("performanceTotal").textContent = data.total ?? 0;
+    if ($("performanceWon")) $("performanceWon").textContent = data.won ?? 0;
+    if ($("performanceLost")) $("performanceLost").textContent = data.lost ?? 0;
+    if ($("performanceRate")) $("performanceRate").textContent =
+      `${Number(data.success_rate || 0).toFixed(1)}%`;
   } catch (error) {
     console.error("Performance:", error);
   }
 }
 
 function renderRecommendation(data) {
-  const card = $("recommendationCard");
-  const status = $("recommendationStatus");
+  const container = $("recommendationContainer");
+  if (!container) return;
 
   if (!data) {
-    status.textContent = "Not generated";
-    card.innerHTML = `
+    container.innerHTML = `
       <div class="empty-state">
-        No recommendation has been generated yet.
-      </div>
-    `;
+        <h3>No recommendation generated</h3>
+        <p>Today's analysis has not been completed.</p>
+      </div>`;
     return;
   }
 
-  status.textContent = data.status.replaceAll("_", " ");
-
   if (data.status === "no_pick") {
-    card.innerHTML = `
-      <div class="recommendation-top">
-        <strong>No qualifying accumulator</strong>
-        <span class="pill pill-muted">No bet</span>
-      </div>
-      <p class="recommendation-note">
-        ${escapeHTML(data.note || "No selection met the system rules.")}
-      </p>
-      <p class="muted">Date: ${escapeHTML(data.recommendation_date)}</p>
-    `;
+    container.innerHTML = `
+      <div class="panel">
+        <div class="recommendation-top">
+          <strong>No qualifying accumulator</strong>
+          <span class="pill pill-muted">NO PICK</span>
+        </div>
+        <p>${escapeHTML(data.note || "No selection met the rules.")}</p>
+        <small>${escapeHTML(data.recommendation_date || "")}</small>
+      </div>`;
     return;
   }
 
   const legs = (data.legs || []).map((leg) => `
     <div class="leg">
       <div>
-        <strong>
-          ${escapeHTML(leg.home_team)} vs ${escapeHTML(leg.away_team)}
-        </strong>
-        <small>${escapeHTML(leg.kickoff || "")}</small>
+        <strong>${escapeHTML(leg.home_team)} vs ${escapeHTML(leg.away_team)}</strong>
+        <small>${dateText(leg.kickoff)}</small>
       </div>
       <div>
-        <strong>
-          ${escapeHTML(leg.market)} · ${escapeHTML(leg.selection)}
-        </strong>
+        <strong>${escapeHTML(leg.market)} · ${escapeHTML(leg.selection)}</strong>
         <small>Model probability: ${percent(leg.probability)}</small>
       </div>
-      <strong class="leg-odds">${decimal(leg.odds)}</strong>
+      <strong>${odds(leg.odds)}</strong>
     </div>
   `).join("");
 
-  card.innerHTML = `
-    <div class="recommendation-top">
-      <strong>
-        ${escapeHTML(data.bookmaker || "Bookmaker not specified")}
-      </strong>
-      <span class="pill">${escapeHTML(data.status)}</span>
-    </div>
-
-    <div class="recommendation-legs">
-      ${legs || '<p class="muted">No selections recorded.</p>'}
-    </div>
-
-    <div class="recommendation-metrics">
-      <div class="metric">
-        <span>Combined odds</span>
-        <strong>${decimal(data.total_odds)}</strong>
+  container.innerHTML = `
+    <div class="panel">
+      <div class="recommendation-top">
+        <strong>${escapeHTML(data.bookmaker || "Bookmaker")}</strong>
+        <span class="pill">${escapeHTML(data.status)}</span>
       </div>
-      <div class="metric">
-        <span>Estimated probability</span>
-        <strong>${percent(data.estimated_probability)}</strong>
+      <div class="recommendation-legs">${legs}</div>
+      <div class="recommendation-metrics">
+        <div class="metric"><span>Combined odds</span><strong>${odds(data.total_odds)}</strong></div>
+        <div class="metric"><span>Estimated probability</span><strong>${percent(data.estimated_probability)}</strong></div>
+        <div class="metric"><span>Expected value</span><strong>${percent(data.expected_value)}</strong></div>
       </div>
-      <div class="metric">
-        <span>Estimated expected value</span>
-        <strong>${percent(data.expected_value)}</strong>
-      </div>
-    </div>
-
-    <p class="recommendation-note">
-      ${escapeHTML(data.note || "")}
-    </p>
-  `;
+      <p class="recommendation-note">${escapeHTML(data.note || "")}</p>
+    </div>`;
 }
 
 async function loadRecommendation() {
   try {
-    const data = await api("/recommendation/latest");
-    renderRecommendation(data);
+    renderRecommendation(await api("/recommendation/latest"));
   } catch (error) {
-    $("recommendationCard").innerHTML = `
-      <div class="empty-state">
-        Could not load recommendation: ${escapeHTML(error.message)}
-      </div>
-    `;
+    $("recommendationContainer").innerHTML =
+      `<div class="empty-state">${escapeHTML(error.message)}</div>`;
   }
 }
 
-function renderFixtures(fixtures) {
-  const body = $("fixturesBody");
+function fixtureCard(fixture) {
+  return `
+    <article class="fixture-card panel">
+      <div class="fixture-meta">
+        ${escapeHTML(fixture.league_name)} · ${dateText(fixture.kickoff)}
+      </div>
+      <div class="fixture-teams">
+        <strong>${escapeHTML(fixture.home_team)}</strong>
+        <span>vs</span>
+        <strong>${escapeHTML(fixture.away_team)}</strong>
+      </div>
+      <div class="fixture-actions">
+        <span>${escapeHTML(fixture.status)}</span>
+        <button class="secondary-button" data-analyse="${fixture.id}">Analyse</button>
+      </div>
+    </article>`;
+}
 
-  if (!fixtures.length) {
-    body.innerHTML = `
-      <tr><td colspan="5" class="empty-cell">
-        No fixtures available.
-      </td></tr>
-    `;
+function bindAnalysisButtons(root) {
+  root.querySelectorAll("[data-analyse]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const id = button.dataset.analyse;
+      showPage("analysis");
+      $("analysisFixture").value = id;
+      showAnalysis(id);
+    });
+  });
+}
+
+function renderFixtureLists() {
+  const dashboard = $("dashboardFixtures");
+  const all = $("fixturesContainer");
+
+  if (!fixturesCache.length) {
+    if (dashboard) dashboard.innerHTML =
+      '<div class="empty-state compact">No upcoming fixtures found.</div>';
+    if (all) all.innerHTML =
+      '<div class="empty-state">No upcoming fixtures found.</div>';
     return;
   }
 
-  body.innerHTML = fixtures.map((fixture) => `
-    <tr>
-      <td>${escapeHTML(fixture.league_name)}</td>
-      <td>
-        <strong>
-          ${escapeHTML(fixture.home_team)}
-          vs
-          ${escapeHTML(fixture.away_team)}
-        </strong>
-      </td>
-      <td>${formatDate(fixture.kickoff)}</td>
-      <td>${escapeHTML(fixture.status)}</td>
-      <td>
-        <button
-          class="button button-outline button-small"
-          data-analysis="${fixture.id}"
-        >
-          Analyse
-        </button>
-      </td>
-    </tr>
+  const cards = fixturesCache.map(fixtureCard).join("");
+
+  if (dashboard) {
+    dashboard.innerHTML = fixturesCache.slice(0, 5).map(fixtureCard).join("");
+    bindAnalysisButtons(dashboard);
+  }
+
+  if (all) {
+    all.innerHTML = cards;
+    bindAnalysisButtons(all);
+  }
+}
+
+function populateSelects() {
+  const options = fixturesCache.map((fixture) => `
+    <option value="${fixture.id}">
+      ${escapeHTML(fixture.home_team)} vs ${escapeHTML(fixture.away_team)}
+      · ${escapeHTML(fixture.league_name)}
+    </option>
   `).join("");
 
-  body.querySelectorAll("[data-analysis]").forEach((button) => {
-    button.addEventListener("click", () => {
-      showAnalysis(button.dataset.analysis);
-    });
-  });
+  for (const id of ["analysisFixture", "oddsFixture"]) {
+    const select = $(id);
+    if (!select) continue;
+
+    const first = id === "analysisFixture"
+      ? "Choose a fixture"
+      : "Select fixture";
+
+    select.innerHTML = `<option value="">${first}</option>${options}`;
+  }
 }
 
 async function loadFixtures() {
   try {
     fixturesCache = await api("/fixtures?days=7");
-    renderFixtures(fixturesCache);
-
-    $("fixtureCount").textContent =
-      `${fixturesCache.length} fixtures`;
-
-    populateFixtureSelects();
+    renderFixtureLists();
+    populateSelects();
   } catch (error) {
-    $("fixturesBody").innerHTML = `
-      <tr><td colspan="5" class="empty-cell">
-        ${escapeHTML(error.message)}
-      </td></tr>
-    `;
-  }
-}
-
-function populateFixtureSelects() {
-  const options = fixturesCache.map((fixture) => `
-    <option value="${fixture.id}">
-      ${escapeHTML(fixture.home_team)} vs
-      ${escapeHTML(fixture.away_team)}
-      · ${escapeHTML(fixture.league_name)}
-    </option>
-  `).join("");
-
-  for (const id of ["oddsFixture", "resultFixture"]) {
-    const select = $(id);
-    if (!select) continue;
-
-    select.innerHTML =
-      '<option value="">Select fixture</option>' + options;
+    $("fixturesContainer").innerHTML =
+      `<div class="empty-state">${escapeHTML(error.message)}</div>`;
   }
 }
 
 async function showAnalysis(fixtureId) {
+  const container = $("analysisContainer");
+  if (!container || !fixtureId) return;
+
+  container.innerHTML = '<div class="empty-state">Analysing match...</div>';
+
   try {
     const data = await api(`/fixtures/${fixtureId}/analysis`);
 
     if (!data.available) {
-      showToast(data.reason || "Insufficient data.");
+      container.innerHTML = `
+        <div class="panel">
+          <h3>Analysis unavailable</h3>
+          <p>${escapeHTML(data.reason || "Insufficient data.")}</p>
+        </div>`;
       return;
     }
 
-    const markets = data.probabilities;
+    const expected = data.expected_goals || {};
+    const marketRows = Object.entries(data.probabilities || {}).map(
+      ([market, selections]) => `
+        <div class="analysis-market">
+          <h3>${escapeHTML(market.replaceAll("_", " "))}</h3>
+          <div class="analysis-probabilities">
+            ${Object.entries(selections).map(([name, value]) => `
+              <div><span>${escapeHTML(name)}</span><strong>${percent(value)}</strong></div>
+            `).join("")}
+          </div>
+        </div>`
+    ).join("");
 
-    const lines = Object.entries(markets).map(([market, values]) => {
-      const selections = Object.entries(values).map(
-        ([selection, probability]) =>
-          `${selection}: ${(probability * 100).toFixed(1)}%`
-      ).join(" | ");
-
-      return `${market}: ${selections}`;
-    });
-
-    alert(
-      `${data.home_team} vs ${data.away_team}\n\n` +
-      `Expected goals: ` +
-      `${data.expected_goals.home_expected_goals.toFixed(2)} - ` +
-      `${data.expected_goals.away_expected_goals.toFixed(2)}\n\n` +
-      lines.join("\n\n")
-    );
+    container.innerHTML = `
+      <div class="panel">
+        <h2>${escapeHTML(data.home_team)} vs ${escapeHTML(data.away_team)}</h2>
+        <p class="muted">${escapeHTML(data.league || "")}</p>
+        <div class="recommendation-metrics">
+          <div class="metric"><span>Home expected goals</span><strong>${Number(expected.home_expected_goals).toFixed(2)}</strong></div>
+          <div class="metric"><span>Away expected goals</span><strong>${Number(expected.away_expected_goals).toFixed(2)}</strong></div>
+          <div class="metric"><span>Forecast model</span><strong>TimesFM 2.5</strong></div>
+        </div>
+        ${marketRows}
+        <p class="muted">Model: ${escapeHTML(data.model_version || "")}</p>
+      </div>`;
   } catch (error) {
-    showToast(error.message);
+    container.innerHTML =
+      `<div class="empty-state">${escapeHTML(error.message)}</div>`;
   }
 }
 
 async function loadHistory() {
+  const container = $("historyContainer");
+  if (!container) return;
+
   try {
     const history = await api("/history?limit=50");
-    const container = $("historyList");
 
     if (!history.length) {
       container.innerHTML =
-        '<div class="empty-state">No recommendations recorded yet.</div>';
+        '<div class="empty-state compact">No recommendations recorded yet.</div>';
       return;
     }
 
@@ -334,10 +378,7 @@ async function loadHistory() {
       <article class="history-item">
         <div>
           <strong>${escapeHTML(item.recommendation_date)}</strong>
-          <small>
-            ${item.legs?.length || 0} selections ·
-            Odds ${decimal(item.total_odds)}
-          </small>
+          <small>${item.legs?.length || 0} selections · Odds ${odds(item.total_odds)}</small>
         </div>
         <strong class="status-${escapeHTML(item.status)}">
           ${escapeHTML(item.status.replaceAll("_", " "))}
@@ -345,27 +386,32 @@ async function loadHistory() {
       </article>
     `).join("");
   } catch (error) {
-    $("historyList").innerHTML = `
-      <div class="empty-state">${escapeHTML(error.message)}</div>
-    `;
+    container.innerHTML =
+      `<div class="empty-state">${escapeHTML(error.message)}</div>`;
   }
 }
 
 async function refreshAll() {
-  await Promise.all([
+  await Promise.allSettled([
     loadHealth(),
     loadPerformance(),
     loadRecommendation(),
     loadFixtures(),
-    loadHistory()
+    loadHistory(),
   ]);
 }
 
+function updateAdminView() {
+  const unlocked = Boolean(adminKey());
+  $("adminLogin")?.classList.toggle("hidden", unlocked);
+  $("adminPanel")?.classList.toggle("hidden", !unlocked);
+}
+
 async function login() {
-  const key = $("adminKey").value.trim();
+  const key = $("adminPassword").value.trim();
 
   if (!key) {
-    setMessage("loginMessage", "Enter the administrator key.", true);
+    message("adminLoginMessage", "Enter the administrator key.", true);
     return;
   }
 
@@ -374,8 +420,8 @@ async function login() {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "X-Admin-Key": key
-      }
+        "X-Admin-Key": key,
+      },
     });
 
     const data = await response.json();
@@ -386,179 +432,224 @@ async function login() {
 
     sessionStorage.setItem("predictor_admin_key", key);
     updateAdminView();
-    setMessage("loginMessage", "Administration unlocked.");
+    message("adminLoginMessage", "Administration unlocked.");
+    toast("Administration unlocked.");
   } catch (error) {
     sessionStorage.removeItem("predictor_admin_key");
-    setMessage("loginMessage", error.message, true);
+    message("adminLoginMessage", error.message, true);
   }
 }
 
-function updateAdminView() {
-  const unlocked = Boolean(adminKey());
-
-  $("adminLogin").classList.toggle("hidden", unlocked);
-  $("adminPanel").classList.toggle("hidden", !unlocked);
-  $("adminStatus").textContent = unlocked ? "Unlocked" : "Locked";
+async function postForm(path, values) {
+  return api(path, {
+    method: "POST",
+    body: JSON.stringify(values),
+  });
 }
 
-async function adminAction(path, buttonId, messageId, label) {
-  const button = $(buttonId);
-  const original = button.textContent;
-
-  button.disabled = true;
-  button.textContent = "Working...";
-
-  try {
-    const result = await api(path, { method: "POST" });
-    setMessage(
-      messageId,
-      `${label} completed: ${JSON.stringify(result)}`
-    );
-    showToast(`${label} completed.`);
-    await refreshAll();
-  } catch (error) {
-    setMessage(messageId, error.message, true);
-    showToast(error.message);
-  } finally {
-    button.disabled = false;
-    button.textContent = original;
-  }
+function formValues(form) {
+  return Object.fromEntries(new FormData(form).entries());
 }
 
-async function submitForm(event, path, successMessage) {
+async function saveFixture(event) {
   event.preventDefault();
 
   const form = event.currentTarget;
-  const values = Object.fromEntries(new FormData(form).entries());
+  const values = formValues(form);
 
   try {
-    if (values.fixture_id) {
-      values.fixture_id = Number(values.fixture_id);
-    }
-
-    if (values.league_id) {
-      values.league_id = Number(values.league_id);
-    }
-
-    if (values.season) {
-      values.season = Number(values.season);
-    }
-
-    if (values.decimal_odds) {
-      values.decimal_odds = Number(values.decimal_odds);
-    }
-
-    if (values.home_goals !== undefined) {
-      values.home_goals = Number(values.home_goals);
-    }
-
-    if (values.away_goals !== undefined) {
-      values.away_goals = Number(values.away_goals);
-    }
-
-    const result = await api(path, {
-      method: "POST",
-      body: JSON.stringify(values)
+    await postForm("/admin/fixtures", {
+      league_id: 999999,
+      league_name: values.competition || "Manual fixture",
+      season: new Date(values.kickoff).getFullYear(),
+      home_team: values.home_team,
+      away_team: values.away_team,
+      kickoff: new Date(values.kickoff).toISOString(),
     });
 
-    showToast(successMessage);
     form.reset();
-
-    if (form.id === "oddsForm") {
-      form.elements.bookmaker.value = "PremierBet";
-    }
-
-    setMessage("adminMessage", JSON.stringify(result));
+    toast("Fixture saved.");
     await refreshAll();
   } catch (error) {
-    setMessage("adminMessage", error.message, true);
-    showToast(error.message);
+    toast(error.message);
   }
 }
 
-function escapeHTML(value) {
-  return String(value ?? "").replace(/[&<>"']/g, (char) => ({
-    "&": "&amp;",
-    "<": "&lt;",
-    ">": "&gt;",
-    '"': "&quot;",
-    "'": "&#039;"
-  })[char]);
+async function saveHistorical(event) {
+  event.preventDefault();
+
+  const form = event.currentTarget;
+  const values = formValues(form);
+
+  try {
+    const created = await postForm("/admin/fixtures", {
+      league_id: 999999,
+      league_name: values.competition || "Manual historical result",
+      season: new Date(values.match_date).getFullYear(),
+      home_team: values.home_team,
+      away_team: values.away_team,
+      kickoff: `${values.match_date}T12:00:00Z`,
+    });
+
+    await postForm(`/admin/fixtures/${created.id}/result`, {
+      home_goals: Number(values.home_goals),
+      away_goals: Number(values.away_goals),
+    });
+
+    form.reset();
+    toast("Historical result saved.");
+    await refreshAll();
+  } catch (error) {
+    toast(error.message);
+  }
 }
 
-function setLuandaDate() {
-  $("todayDate").textContent = new Date().toLocaleDateString(
-    "en-GB",
-    {
-      timeZone: "Africa/Luanda",
-      day: "2-digit",
-      month: "short",
-      year: "numeric"
+async function saveOdds(event) {
+  event.preventDefault();
+
+  const form = event.currentTarget;
+  const values = formValues(form);
+
+  try {
+    await postForm("/admin/odds", {
+      fixture_id: Number(values.fixture_id),
+      market: values.market,
+      selection: values.selection,
+      decimal_odds: Number(values.decimal_odds),
+      bookmaker: values.bookmaker,
+    });
+
+    form.reset();
+    form.elements.bookmaker.value = "PremierBet";
+    toast("Odds saved.");
+    await refreshAll();
+  } catch (error) {
+    toast(error.message);
+  }
+}
+
+function parseCSVLine(line) {
+  const cells = [];
+  let current = "";
+  let quoted = false;
+
+  for (let i = 0; i < line.length; i++) {
+    const char = line[i];
+
+    if (char === '"' && line[i + 1] === '"' && quoted) {
+      current += '"';
+      i++;
+    } else if (char === '"') {
+      quoted = !quoted;
+    } else if (char === "," && !quoted) {
+      cells.push(current.trim());
+      current = "";
+    } else {
+      current += char;
     }
-  );
+  }
 
-  $("footerYear").textContent = new Date().getFullYear();
+  cells.push(current.trim());
+  return cells;
 }
 
-$("refreshButton").addEventListener("click", refreshAll);
-$("loginButton").addEventListener("click", login);
+async function importCSV(event) {
+  event.preventDefault();
 
-$("logoutButton").addEventListener("click", () => {
+  const file = event.currentTarget.elements.file.files[0];
+  if (!file) return;
+
+  try {
+    const lines = (await file.text()).split(/\r?\n/).filter(Boolean);
+    if (lines.length < 2) throw new Error("CSV has no data rows.");
+
+    const headers = parseCSVLine(lines[0]).map((h) => h.toLowerCase());
+    const index = (name) => headers.indexOf(name);
+
+    const required = [
+      "match_date", "home_team", "away_team", "home_goals", "away_goals"
+    ];
+
+    for (const name of required) {
+      if (index(name) < 0) throw new Error(`Missing CSV column: ${name}`);
+    }
+
+    let saved = 0;
+
+    for (const line of lines.slice(1)) {
+      const cells = parseCSVLine(line);
+      if (cells.length < headers.length) continue;
+
+      const get = (name) => cells[index(name)];
+      const result = await postForm("/admin/fixtures", {
+        league_id: 999999,
+        league_name: get("competition") || "CSV historical result",
+        season: new Date(get("match_date")).getFullYear(),
+        home_team: get("home_team"),
+        away_team: get("away_team"),
+        kickoff: `${get("match_date")}T12:00:00Z`,
+      });
+
+      await postForm(`/admin/fixtures/${result.id}/result`, {
+        home_goals: Number(get("home_goals")),
+        away_goals: Number(get("away_goals")),
+      });
+
+      saved++;
+    }
+
+    event.currentTarget.reset();
+    toast(`${saved} historical results imported.`);
+    await refreshAll();
+  } catch (error) {
+    toast(`CSV import failed: ${error.message}`);
+  }
+}
+
+async function runDaily() {
+  const button = $("runDailyButton");
+  button.disabled = true;
+
+  try {
+    const result = await api("/admin/run-daily", { method: "POST" });
+    message("dailyRunMessage", JSON.stringify(result));
+    toast("Daily analysis completed.");
+    await refreshAll();
+  } catch (error) {
+    message("dailyRunMessage", error.message, true);
+    toast(error.message);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+document.querySelectorAll("[data-page]").forEach((button) => {
+  button.addEventListener("click", () => showPage(button.dataset.page));
+});
+
+document.querySelectorAll("[data-go]").forEach((button) => {
+  button.addEventListener("click", () => showPage(button.dataset.go));
+});
+
+$("refreshButton")?.addEventListener("click", refreshAll);
+$("adminLoginButton")?.addEventListener("click", login);
+$("adminLogout")?.addEventListener("click", () => {
   sessionStorage.removeItem("predictor_admin_key");
   updateAdminView();
-  setMessage("loginMessage", "Administration locked.");
+  message("adminLoginMessage", "Administration locked.");
+});
+$("analyseButton")?.addEventListener("click", () => {
+  showAnalysis($("analysisFixture").value);
+});
+$("fixtureForm")?.addEventListener("submit", saveFixture);
+$("historicalForm")?.addEventListener("submit", saveHistorical);
+$("oddsForm")?.addEventListener("submit", saveOdds);
+$("csvForm")?.addEventListener("submit", importCSV);
+$("runDailyButton")?.addEventListener("click", runDaily);
+$("menuButton")?.addEventListener("click", () => {
+  $("sidebar")?.classList.toggle("open");
 });
 
-$("syncButton").addEventListener("click", () => {
-  adminAction(
-    "/admin/sync",
-    "syncButton",
-    "adminMessage",
-    "Data synchronisation"
-  );
-});
-
-$("runButton").addEventListener("click", () => {
-  adminAction(
-    "/admin/run-daily",
-    "runButton",
-    "adminMessage",
-    "Daily recommendation"
-  );
-});
-
-$("fixtureForm").addEventListener("submit", (event) => {
-  submitForm(
-    event,
-    "/admin/fixtures",
-    "Fixture saved."
-  );
-});
-
-$("oddsForm").addEventListener("submit", (event) => {
-  submitForm(
-    event,
-    "/admin/odds",
-    "Odds saved."
-  );
-});
-
-$("resultForm").addEventListener("submit", (event) => {
-  const fixtureId = event.currentTarget.elements.fixture_id.value;
-
-  if (!fixtureId) {
-    event.preventDefault();
-    showToast("Select a fixture.");
-    return;
-  }
-
-  submitForm(
-    event,
-    `/admin/fixtures/${fixtureId}/result`,
-    "Match result saved."
-  );
-});
-
-setLuandaDate();
+setDates();
 updateAdminView();
 refreshAll();
