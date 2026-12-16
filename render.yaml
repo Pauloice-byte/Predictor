@@ -1,4 +1,6 @@
+
 services:
+  # Main Predictor backend
   - type: web
     name: predictor
     runtime: python
@@ -35,3 +37,22 @@ services:
         value: "0.01"
       - key: DAILY_RUN_ENABLED
         value: "true"
+      - key: TIMESFM_API_URL
+        sync: false
+      - key: TIMESFM_API_KEY
+        sync: false
+
+  # Separate TimesFM 2.5 inference service
+  - type: web
+    name: predictor-timesfm
+    runtime: python
+    rootDir: timesfm_service
+    plan: standard
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.11
+      - key: TIMESFM_API_KEY
+        sync: false
