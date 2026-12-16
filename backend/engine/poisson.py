@@ -1,15 +1,21 @@
+
 import math
 
 from sqlalchemy.orm import Session
 
 from backend.models import Fixture
+from backend.services.timesfm_client import (
+    TimesFMError,
+    forecast_goal_sequences,
+)
 
 
-MODEL_VERSION = "poisson-1.0"
+MODEL_VERSION = "timesfm-2.5-poisson-blend-1.0"
 MAX_GOALS = 10
-MIN_TEAM_HOME_MATCHES = 4
-MIN_TEAM_AWAY_MATCHES = 4
+MIN_LEAGUE_MATCHES = 20
+MIN_TEAM_MATCHES = 8
 PRIOR_MATCHES = 5.0
+TIMESFM_WEIGHT = 0.40
 
 
 def poisson_probability(goals: int, expected_goals: float) -> float:
@@ -28,7 +34,6 @@ def goal_matrix(home_lambda: float, away_lambda: float):
         poisson_probability(i, home_lambda)
         for i in range(MAX_GOALS + 1)
     ]
-
     away_distribution = [
         poisson_probability(i, away_lambda)
         for i in range(MAX_GOALS + 1)
@@ -127,15 +132,13 @@ def estimate_expected_goals(db: Session, fixture: Fixture):
         .all()
     )
 
-    if len(matches) < 20:
+    if len(matches) < MIN_LEAGUE_MATCHES:
         return None
 
-    league_home_avg = (
-        sum(m.home_goals for m in matches) / len(matches)
-    )
-    league_away_avg = (
-        sum(m.away_goals for m in matches) / len(matches)
-    )
+    matches.reverse()
+
+    league_home_avg = sum(m.home_goals for m in matches) / len(matches)
+    league_away_avg = sum(m.away_goals for m in matches) / len(matches)
 
     if league_home_avg <= 0 or league_away_avg <= 0:
         return None
@@ -147,45 +150,71 @@ def estimate_expected_goals(db: Session, fixture: Fixture):
 
     for match in matches:
         if match.home_team == fixture.home_team:
-            home_scored.append(match.home_goals)
-            home_conceded.append(match.away_goals)
+            home_scored.append(float(match.home_goals))
+            home_conceded.append(float(match.away_goals))
 
         if match.away_team == fixture.away_team:
-            away_scored.append(match.away_goals)
-            away_conceded.append(match.home_goals)
+            away_scored.append(float(match.away_goals))
+            away_conceded.append(float(match.home_goals))
 
-    if len(home_scored) < MIN_TEAM_HOME_MATCHES:
+    if (
+        len(home_scored) < MIN_TEAM_MATCHES
+        or len(away_scored) < MIN_TEAM_MATCHES
+    ):
         return None
 
-    if len(away_scored) < MIN_TEAM_AWAY_MATCHES:
-        return None
+    home_attack = weighted_average(
+        home_scored, league_home_avg
+    ) / league_home_avg
 
-    home_attack = (
-        weighted_average(home_scored, league_home_avg)
-        / league_home_avg
+    away_defence = weighted_average(
+        away_conceded, league_home_avg
+    ) / league_home_avg
+
+    away_attack = weighted_average(
+        away_scored, league_away_avg
+    ) / league_away_avg
+
+    home_defence = weighted_average(
+        home_conceded, league_away_avg
+    ) / league_away_avg
+
+    baseline_home = league_home_avg * home_attack * away_defence
+    baseline_away = league_away_avg * away_attack * home_defence
+
+    try:
+        forecasts = forecast_goal_sequences([
+            home_scored,
+            home_conceded,
+            away_scored,
+            away_conceded,
+        ])
+    except TimesFMError as exc:
+        return {
+            "available": False,
+            "reason": str(exc),
+        }
+
+    tfm_home_scored, tfm_home_conceded, tfm_away_scored, tfm_away_conceded = forecasts
+
+    tfm_home = (
+        0.5 * tfm_home_scored
+        + 0.5 * tfm_away_conceded
     )
 
-    away_defence = (
-        weighted_average(away_conceded, league_home_avg)
-        / league_home_avg
-    )
-
-    away_attack = (
-        weighted_average(away_scored, league_away_avg)
-        / league_away_avg
-    )
-
-    home_defence = (
-        weighted_average(home_conceded, league_away_avg)
-        / league_away_avg
+    tfm_away = (
+        0.5 * tfm_away_scored
+        + 0.5 * tfm_home_conceded
     )
 
     home_lambda = (
-        league_home_avg * home_attack * away_defence
+        (1.0 - TIMESFM_WEIGHT) * baseline_home
+        + TIMESFM_WEIGHT * tfm_home
     )
 
     away_lambda = (
-        league_away_avg * away_attack * home_defence
+        (1.0 - TIMESFM_WEIGHT) * baseline_away
+        + TIMESFM_WEIGHT * tfm_away
     )
 
     home_lambda = max(0.15, min(home_lambda, 4.5))
@@ -194,6 +223,10 @@ def estimate_expected_goals(db: Session, fixture: Fixture):
     return {
         "home_expected_goals": home_lambda,
         "away_expected_goals": away_lambda,
+        "baseline_home_expected_goals": baseline_home,
+        "baseline_away_expected_goals": baseline_away,
+        "timesfm_home_forecast": tfm_home,
+        "timesfm_away_forecast": tfm_away,
         "home_history_count": len(home_scored),
         "away_history_count": len(away_scored),
     }
@@ -206,16 +239,22 @@ def analyse_fixture(db: Session, fixture: Fixture):
         return {
             "available": False,
             "reason": (
-                "Insufficient historical data. "
-                "At least 20 competition results and "
-                "four relevant home and away records are required."
+                "Insufficient historical results for this competition "
+                "or team."
             ),
+            "fixture_id": fixture.id,
+        }
+
+    if expected.get("available") is False:
+        return {
+            "available": False,
+            "reason": expected["reason"],
             "fixture_id": fixture.id,
         }
 
     matrix = goal_matrix(
         expected["home_expected_goals"],
-        expected["away_expected_goals"]
+        expected["away_expected_goals"],
     )
 
     return {
@@ -227,4 +266,4 @@ def analyse_fixture(db: Session, fixture: Fixture):
         "expected_goals": expected,
         "probabilities": calculate_market_probabilities(matrix),
         "model_version": MODEL_VERSION,
-                }
+    }
